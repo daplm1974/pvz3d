@@ -63,6 +63,7 @@
       return;
     }
     hud.textContent = '☀ ' + Math.floor(PV.Econ.sun) +
+      (PV.Renderer.wx ? '  |  ☁ ' + PV.Weather.preset(PV.Weather.key).label + (PV.Weather.auto ? ' auto' : '') : '') +
       '  |  🚜 ' + PV.House.parkCount() +
       '  |  wave ' + PV.Waves.n + '/' + PV.Waves.cfg.count + ' ' + PV.Waves.level +
       (PV.Waves.bannerT > 0 ? ' incoming!' : '') +
@@ -235,9 +236,10 @@
         if (camMode !== 'follow') PV.Cam.applyPreset(camMode, false);
       }
     }
-    else if (e.key === 't' || e.key === 'T') { if (PV.SCENE === 'path') PV.Weather.setAuto(!PV.Weather.auto); }
-    else if (e.key === ',' || e.key === '<') { if (PV.SCENE === 'path') PV.Weather.next(-1); }
-    else if (e.key === '.' || e.key === '>') { if (PV.SCENE === 'path') PV.Weather.next(1); }
+    // slice 42: weather keys live in every scene (game lawn included), not path-only
+    else if (e.key === 't' || e.key === 'T') { PV.Weather.setAuto(!PV.Weather.auto); }
+    else if (e.key === ',' || e.key === '<') { PV.Weather.next(-1); }
+    else if (e.key === '.' || e.key === '>') { PV.Weather.next(1); }
     else if (e.key === 'q' || e.key === 'Q') {
       // manual quality step (low/med/high) + persist; resets auto ladder
       const order = ['low', 'med', 'high'];
@@ -280,8 +282,10 @@
       menuOpen = true;
       PV.Cam.follow = false;
       camMode = 'follow';
-      PV.Renderer.clearWeather();
-      PV.Renderer.setMood(PV.MOOD);
+      // slice 42: keep the player's weather choice across scene switches;
+      // only a never-touched game session falls back to the boot mood look
+      if (PV.Renderer.wx) PV.Weather.apply(PV.Weather.key);
+      else { PV.Renderer.clearWeather(); PV.Renderer.setMood(PV.MOOD); }
       curCam = 'iso';
       PV.Cam.applyPreset('iso', true);
     }
@@ -357,6 +361,7 @@
     lastT = t;
     PV.Renderer.setTime(t / 1000);
     if (PV.SCENE === 'path') { drawPathFrame(t, dt); return; }
+    PV.Weather.tick(dt); // slice 42: auto-cycle also ticks in the game scene
     PV.Renderer.setRain(rain ? 1 : 0, t / 1000);
     if (rain !== rainSnd) { rainSnd = rain; PV.Audio.rainBed(rain); }
     // bird chirp timer (HPT hud_audio :1152-1155): suppressed while raining
@@ -415,7 +420,10 @@
     PV.House.drawMowers(PV.Renderer);
     PV.Plants.drawOpaque(PV.Renderer);
     PV.Zombies.draw(PV.Renderer);
-    if (rain) PV.Rain3D.draw(PV.Renderer);
+    // slice 42: weather-owned rain density subset when a tier is applied,
+    // otherwise the manual W toggle draws the full streak field
+    if (PV.Renderer.wx) PV.Rain3D.draw(PV.Renderer, Math.min(1, Math.max(0.15, PV.Renderer.wx.rainDensity / 2)));
+    else if (rain) PV.Rain3D.draw(PV.Renderer);
     PV.Combat.draw(PV.Renderer);
     PV.Econ.draw(PV.Renderer);
 

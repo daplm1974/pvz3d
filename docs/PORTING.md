@@ -519,6 +519,26 @@ pvz3d 与 HPT 同构的工程纪律（抄自 HPT AGENTS.md 契约）：
   砾石 fbm 24→14 减条纹；交付机位 v_front 沿 -F*12、v_weather 侧向 R*11、
   v_water (48,·,22)→(24,5,58)。
 
+### U58 天气能力接进游戏主场景（slice 42，用户选"给 PvZ 游戏加能力"）
+- 前置：weather.js 9 档表 + R.setWeather rig 已在 path 场景生效（slice 41，
+  别 session 建）；本 slice = 拆场景门，让 GAME 草坪同样消费。
+- 五处改动：①天气键 T/,/. 全场景生效（拆 SCENE==='path' 门）②setScene 回
+  game 保留已选天气（wx 在则 apply，不在则 boot mood）③renderer setRain/
+  setWet 的 wet 归属门从 SCENE==='path' 改 R.wx!=null（天气拥有湿滑，任何
+  场景）④game frame 加 Weather.tick(dt) + 雨丝改天气密度子集（wx 在）否则
+  W 手动满场 ⑤HUD 加 ☁ 档名+auto 徽标。
+- 消费链零新增：sky 三层色(:959-962)/fog(moodFog)/exposure(:1080)/wet+SSR
+  本来就 scene-agnostic，拆门即全通——这是"rig 先行、消费后挂"的正面案例。
+- 验收：probe_wx_game（wx-off 全 null vs downpour sky[0.12,0.16,0.21]/
+  fog/wet0.9/rainV1 + HUD STORM + 双截图）；全 suite 绿 + perf 0.68ms。
+
+### 坑 #37 headless 点击时序偶发（slice 42 实录）
+全 suite 连跑时 slice10 "shovel removes plant" 偶发 fail（plants=2 未移除）；
+同 build 单跑 8/8、链复现（slice2→5→6→10）8/8、再跑全 suite 全绿。归因：
+headless SwiftShader 下 clickCell 的 pointermove pick 撞 rAF  stall 窗口，
+hover 用旧矩阵 → 点击落空。**bisect 规程**：先 stash/build/链复现/重跑，
+三次证据齐了才许怪代码改动；单次 fail 不构成回归证据。
+
 ### U15 QA 取图链路（本项目自建，非 HPT 单元）
 - 页内 `__PVZ3D.pushShot(name)`：canvas.toDataURL → fetch POST → `qa/cap_server.js`(9226) 落盘。
 - gate bat 开头自起服务器；gate 脚本取图行已替换为 pushShot 三元式。

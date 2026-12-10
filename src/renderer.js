@@ -1129,7 +1129,7 @@
   // defers the wet uniform to wetV there (registered: game mode unchanged).
   R.setRain = function (v, t) {
     R.rainV = v; R.rainT = t;
-    const wet = PV.SCENE === 'path' ? (R.wetV || 0) : v;
+    const wet = R.wx ? (R.wetV || 0) : v; // slice 42: weather owns wet in any scene
     R.gl.useProgram(R.prog);
     R.gl.uniform1f(R.u.wet, wet);
     R.gl.useProgram(R.postProg);
@@ -1139,7 +1139,7 @@
   // === slice 41: wetness slider (weather wetness -> slippery chain + SSR gate)
   R.setWet = function (v) {
     R.wetV = v;
-    const wet = PV.SCENE === 'path' ? v : (R.rainV || 0);
+    const wet = R.wx ? v : (R.rainV || 0); // slice 42: weather-owned wetness slider
     R.gl.useProgram(R.prog);
     R.gl.uniform1f(R.u.wet, wet);
     R.gl.useProgram(R.postProg);

@@ -306,6 +306,10 @@
 - **slice 39 批量（用户指令"用桥的画法画房子"）**：HPT 桥段结构 kit（track_ground
   :2517-2666）重绘 house：battered 石基座+coping+木转角柱+桁架 X 撑+桥栏杆栈+
   伸缩缝+lantern bollard；材质降级 flat color（登记偏差）；gate 全绿 perf 1.15ms
+- **slice 42 批量（用户选"给 PvZ 游戏加能力"）**：9 档天气接进 GAME 草坪场景
+  （拆场景门五处改动，rig 先行消费后挂）；HUD ☁ 徽标；probe_wx_game 双截图
+  （clear vs downpour 雨丝+涟漪+压暗）；坑 #37 headless 点击偶发+bisect 规程；
+  全 suite 绿 perf 0.68ms
 - **slice 40 批量（perf 阶梯）**：rAF 间隔 EMA 自动降档（渲染 scale 1/0.85/0.7/0.55
   + 画质 high→med→low），持续超载 2.5s 触发、10s 恢复；Q 键手动复位；headless
   CDP 门全绿（49 断言 + perf）
