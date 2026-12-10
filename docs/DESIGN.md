@@ -316,6 +316,10 @@
   uZen/uMid/uHor + 天气光 rig（uLightC/uHemiSky/uHemiGround）；场景切换 V /
   机位 C / 天气 T ,. 键；gate 47 断言全绿 + perf 1.00ms；截图 s41_iso/
   s41_follow/s41_weather + 9 档天气图（偏差 D1-D8 登记 PORTING.md U55）
+- **valley 批量（独立单文件动画 autumn_valley_truck.html）**：秋季山谷样条山间土路
+  + 伐木半挂（原木堆/轮转/车头灯 bloom）+ 轮胎尘土粒子系统 + 贴崖瀑布/河流 +
+  金色时段光 rig + ACES/bloom/vignette 后处理；26s 双机位平滑循环；qa/valley_qa.js
+  15 断言全绿（0 GL 错误）；与游戏构建隔离（PORTING.md U56 + 坑 26-30 登记）
 - 移植方法论与全部单元 recipe 见 `docs/PORTING.md`（可 skill 化）
 - gate 全绿（5+9+11+8+9+7+47 + perf 1.00ms）；构建 262.1 KB 确定性 PASS
 

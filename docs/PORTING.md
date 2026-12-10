@@ -470,6 +470,35 @@ pvz3d 与 HPT 同构的工程纪律（抄自 HPT AGENTS.md 契约）：
 - gate：qa/slice41_test.js 47 断言（表契约/keep-out/无滑移/三元同变/自动循环/
   基线回归/perf）进 run-gates.bat；qa/s41_shots.js 12 图（3 验收 + 9 档天气）。
 
+### U56 独立单文件动画：秋季山谷伐木半挂（autumn_valley_truck.html）
+- 交付：`autumn_valley_truck.html`（单文件、零外部依赖、原生 WebGL2+GLSL）；
+  与游戏构建隔离（不进 build.py、不改 index.html、不进 run-gates.bat）。
+- 场景：3D Catmull-Rom 样条山间土路（LUT 弧长参数化 + 路带 ribbon + FS 轮辙）；
+  程序化地形（value noise + 西崖/东台地/北雪峰/河槽/路廊雕刻）；秋阔叶树
+  （实例化干+冠，5 档秋色）+ 松（合并锥层几何）+ 岩（实例化 blob），keep-out
+  dRoad>7.5；瀑布 = 沿 terrainH 二分采样崖面的共享网格条带（列边界同排采样防裂缝）
+  + 滚动条纹 FS + 底泡沫；河槽 ribbon + 流动/噪声/菲涅尔水 FS。
+- 主体：伐木半挂 = 合并几何单 draw（驾驶室/ hood/格栅/保险杠/排气管/平板/原木堆
+  ~16m）+ 10 只独立旋转轮（angle=里程/r）+ 自发光车头灯几何（HDR 色 >1 喂 bloom）；
+  尘土 = 260 粒子池 CPU 积分（后轮接地spawn、-F+up+侧向初速、阻尼、生命淡入淡出），
+  billboard 旋转 + 噪声 puff FS。
+- 相机：26s 周期，斜前跟随（F*13+right*8.5+up6）↔ 正面居中（F*15.5+up3.9）
+  smoothstep 平滑过渡，lookAt 目标同步 blend。
+- 光与后处理：金色时段方向光 + 半球光 + 车头聚光（FS cone smoothstep + 距离衰减）；
+  FBO RGBA8 → bright pass（阈值 0.82）→ 半分辨率可分离 blur ×2 → composite
+  （ACES + bloom + vignette + sRGB）。
+- 宿主通检五条：① 调色板线性空间 authored、composite 走 ACES/sRGB（坑 #22 算式内化）；
+  ② attr 自定自洽 loc0-3 + 实例 loc4-6（坑 #20 不适用但登记）；③ 全 program 双 stage
+  显式 highp + `#version 300 es`（坑 #13 规避）；④ 实例化逐帧 bufferSubData
+  （坑 #21 登记，截图验证可见）；⑤ gate 自建 qa/valley_qa.js 15 断言 + perf + 三件套。
+- 偏差/选择：D1 LDR RGBA8 FBO（无 float HDR 目标，SwiftShader 兼容），bloom 靠
+  自发光 >1 与 bright 阈值；D2 卡车 s 至路末端回绕重置 8 并清粒子池（登记循环切点）；
+  D3 尘土 wind=0 范式（独立文件、逐帧 bufferSubData，截图验证可见）；D4 QA 钩子
+  `__VALLEY`（pause/step/freeCam/noCamUpdate/shot/project/truckDbg/dataDbg/vaoDbg）——
+  shot 同任务 render(0)+toDataURL（preserveDrawingBuffer:false 下 toBlob 跨帧异步抓空）。
+- gate：`node qa/valley_qa.js`（需 CDP 9224 + cap_server 9226）15 断言全绿、
+  60 帧 0 GL 错误、0.35ms/帧（headless SwiftShader）。
+
 ### U15 QA 取图链路（本项目自建，非 HPT 单元）
 - 页内 `__PVZ3D.pushShot(name)`：canvas.toDataURL → fetch POST → `qa/cap_server.js`(9226) 落盘。
 - gate bat 开头自起服务器；gate 脚本取图行已替换为 pushShot 三元式。
@@ -540,6 +569,19 @@ pvz3d 与 HPT 同构的工程纪律（抄自 HPT AGENTS.md 契约）：
     作 t0，同一 eval 任务内连调 step(1) 时 lastT 已追平 → dt=0 → 角色 p 冻结、
     stance 转移永不发生（探针误报"无 stance 帧"）。step 需单调合成时钟
     （stepT = max(stepT+16.7, now)，帧内 i*16.7 递增）。
+26. **实例属性只挂在 makeInstanced 内部 VAO**：用同数据的 plain makeMesh VAO 画，
+    loc4-6 未启用 → iPos 读 generic 常量 (0,0,0,1)，全部实例堆原点、零报错
+    （表现为"树/卡车/尘土集体消失"）；drawInst 必须 bind inst.vao。
+27. **m4.trs 默认 scale**：三参调用 sx/sy/sz=undefined → Float32Array 转 0 → 零矩阵
+    （仅 w=1），全顶点塌成一点；trs 必须默认 1。零矩阵不报任何 GL 错误。
+28. **图元函数配对/循环结构 bug 静默丢几何**：pushCone tris 写成平铺 [p0,n0,p1,…]
+    却按 [pos,nor] 对遍历 → v[0][0]=undefined→NaN 全弃；pushCyl caps 误插在 seg
+    循环内 → 逐段重复顶点。NaN 在 JSON 序列化里显示为 null，排查先 findIndex。
+29. **WebGL2 着色器首行必须 `#version 300 es`**：缺省回落 ES 1.00，layout/in/out
+    全 syntax error（compile throw，页面 halt）。
+30. **preserveDrawingBuffer:false 下帧外抓图抓空**：rAF 在两个任务间交换并清空
+    drawing buffer；toBlob 异步回调必抓空（表现为全尺寸同字节数的纯色 PNG）。
+    截图须同任务 render(0)+toDataURL（与 pushShot 同源）。
 
 ## 5. 验证与 QA 基建
 
