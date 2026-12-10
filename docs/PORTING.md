@@ -443,9 +443,11 @@ pvz3d 与 HPT 同构的工程纪律（抄自 HPT AGENTS.md 契约）：
   R.setWeather(preset,key) 驱光向/光色/hemi + 天空三层 + fog 色 + storm
   (downpour) + exposure + wetness→setWet（path 场景 wet 链）+ rainOpacity→
   post 雨丝；R.clearWeather() 场景回切恢复 game look。
-- 场景切换：main.js PV.SCENE 'game'|'path'；V 键 / hook scene()；path 帧不画
-  任何 game 元素（lawn/soil/house/plants/zombies/Econ 全跳）；相机 follow
-  （默认，yaw=atan2(-朝向) 身后置）/ iso / tactical（C 键循环）。
+- 场景切换：main.js PV.SCENE 'game'|'path'；V 键 / hook scene()；`#path` hash
+  启动直达小路场景（观看不进游戏）；path 帧不画任何 game 元素（lawn/soil/
+  house/plants/zombies/Econ 全跳）；回 game 恢复 boot 初始态（menu 开 + 模拟
+  冻结 + seedbar 显）；相机 follow（默认，yaw=atan2(-朝向) 身后置）/ iso /
+  tactical（C 键循环）。
 - **登记偏差**：
   - D1 wetness：源表 5 档缺 wetness（overcast/storm_break/downpour/dusk/dawn）
     → 加载期 filledWetness 按 clamp(rainDensity*0.5, 0.15, 0.9) 补齐并导出，

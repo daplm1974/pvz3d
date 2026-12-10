@@ -33,6 +33,9 @@ async function main() {
     await sleep(500);
   }
   if (!booted) { console.error('NO HOOKS'); process.exit(3); }
+  // gate hygiene: pin the scene this suite assumes — the shared QA page URL
+  // may carry #path (boot-into-scene), reload would otherwise boot path scene
+  await ev('window.PV.__PVZ3D.scene("game")');
 
   await ev('window.PV.__PVZ3D.reset()');
   await ev('window.PV.__PVZ3D.place(2,3)');

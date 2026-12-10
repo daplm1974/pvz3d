@@ -36,6 +36,8 @@ async function main() {
     await sleep(500);
   }
   if (!booted) { console.error('NO HOOKS'); process.exit(3); }
+  // gate hygiene: pin the scene this suite assumes (page URL may carry #path)
+  await ev('window.PV.__PVZ3D.scene("game")');
   await ev('window.PV.__PVZ3D.reset()');
   await ev('window.PV.__PVZ3D.setCam("tactical", true)');
   await ev('window.PV.__PVZ3D.step(2)');

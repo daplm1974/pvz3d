@@ -274,6 +274,10 @@
       PV.Weather.apply(PV.Weather.key);
     } else {
       seedbar.style.display = '';
+      // restore boot-initial game state: menu open + sim frozen (symmetric
+      // with the path branch hiding them; slice11 "menu open at boot" relies)
+      menu.style.display = '';
+      menuOpen = true;
       PV.Cam.follow = false;
       camMode = 'follow';
       PV.Renderer.clearWeather();
