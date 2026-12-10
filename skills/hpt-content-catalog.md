@@ -62,5 +62,7 @@ hpt-port-workflow 七步移植；不要求全移植（宿主场景按需取子�
 - 每档天气截图天空/雾/湿滑三要素同变；雨丝仅近中景；水洼仅 mask 区反射
 
 ## 来源索引
+- 来源仓：https://github.com/MatikaneMeika/Hillpasstrail （public，AGPL-3.0，
+  main；2026-12-10 与本地副本逐字节一致校验）
 - track_ground.js:51-99/948-1014/2288-2666；glsl_common.js:30-256；
   fx_rain.js:34-498；sky_backdrop.js:504-505；hud_audio.js:2128 weatherOrder

@@ -4,6 +4,14 @@
 本包 = 料体：每个文件一段 HPT 逐字源码 + 宿主适配注记 + 验收门。
 干净项目里带着本目录即可复刻，无需 Hillpasstrail-main 源码。
 
+**来源仓**：https://github.com/MatikaneMeika/Hillpasstrail （public，
+**AGPL-3.0**，main 分支）。2026-12-10 校验：本地 D:\xx\Hillpasstrail-main
+与远端 src 14 文件 + index.html/README/AGENTS/LICENSE 逐字节一致。
+别机器上 catalog/pack 的行号指针可解析到该 repo。
+**许可提醒**：本包内联了该 AGPL 代码——宿主项目若公开分发，须同许可
+（AGPL-3.0）或保持私有；pvz3d 当前为 public，发布前须处置（加 LICENSE
+或转 private），二选一，登记在案。
+
 ## 包内文件
 | 文件 | 内容 | 源范围（留档） |
 |---|---|---|
