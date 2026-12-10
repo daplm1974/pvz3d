@@ -50,7 +50,22 @@ hpt-port-workflow 七步移植；不要求全移植（宿主场景按需取子�
 - 水洼倒影 FS：track_ground:328-350——puddle mask + sampleRainyIBL +
   trussRefl（桥桁架倒影 smoothstep 遮罩 :344-346）。
 - pvz3d 现状：地面 puddle+fresnel 湿滑模型已抄（renderer FS :220-221 uWet）；
-  rain3d 模块 + 地面溅射 U31 已抄；**镜头丝/水洼 IBL 倒影/9 档驱动未抄**。
+  rain3d 模块 + 地面溅射 U31 已抄；9 档驱动已接进游戏场景（slice 42，U58）；
+  **镜头丝/水洼 IBL 倒影未抄**（料体在 pack/08、pack/11）。
+
+## 模块 ↔ pack 映射（2026-12-10 审计，12↔12 全覆盖）
+| HPT 模块 | pack 文件 | 状态 |
+|---|---|---|
+| glsl_common.js | 01-weather-presets（天气表）+ 11-post-extras（质量档） | 已收 |
+| track_ground.js | 02-bridge-kit（桥）+ 09-road-terrain（路模板/隧道 FS） | 已收 |
+| blades_flowers.js | 03-tuft-flora | 已收 |
+| textures.js | 04-texgen-sobel-masonry + 10-textures-family | 已收 |
+| frame_post.js | 05-post-filter-chain + 11-post-extras（SSR/kuh） | 已收 |
+| trees_foliage.js | 06-trees-landmarks | 已收 |
+| sky_backdrop.js | 07-sky-backdrop | 已收 |
+| fx_rain.js | 08-rain-water | 已收 |
+| hud_audio.js | 12-audio-synth | 已收 |
+| rallycar.js / cockpit_v4.js / gameplay_mobile.js | — | **有意不抄**（pvz3d 无车；要开车再抄） |
 
 ## 坑清单预检
 - weather 表字段缺一个 → 该档天空/雾爆黑（整表同构是契约）
@@ -64,5 +79,6 @@ hpt-port-workflow 七步移植；不要求全移植（宿主场景按需取子�
 ## 来源索引
 - 来源仓：https://github.com/MatikaneMeika/Hillpasstrail （public，AGPL-3.0，
   main；2026-12-10 与本地副本逐字节一致校验）
-- track_ground.js:51-99/948-1014/2288-2666；glsl_common.js:30-256；
-  fx_rain.js:34-498；sky_backdrop.js:504-505；hud_audio.js:2128 weatherOrder
+- track_ground.js:40-99/355-400/948-1014/2288-2666；glsl_common.js:30-277；
+  fx_rain.js:34-523；sky_backdrop.js:271-359/499-505；hud_audio.js:435-480/2128；
+  trees_foliage.js:142-269；textures.js:58-1116；frame_post.js:326-562/643-689

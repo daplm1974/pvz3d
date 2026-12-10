@@ -539,6 +539,15 @@ headless SwiftShader 下 clickCell 的 pointermove pick 撞 rAF  stall 窗口，
 hover 用旧矩阵 → 点击落空。**bisect 规程**：先 stash/build/链复现/重跑，
 三次证据齐了才许怪代码改动；单次 fail 不构成回归证据。
 
+### U59 skills 完整性审计法（用户指令"对照原项目看看 skills 是不是不对、不全"）
+- 方法：HPT 12 模块逐个 ↔ pack 文件对表；缺族 = 漏。首轮审计结果：pack 只
+  覆盖 5 族，漏 7 族（树/天空/雨/路模板/砖木纹理/SSR-kuh/音频）。
+- 处置：补 pack 06-12（逐字节选 + 家族索引），pack/README 加 12↔12 映射表，
+  catalog 加模块↔pack 映射节 + 来源索引扩行号。
+- 有意不抄登记：rallycar/cockpit/gameplay_mobile（车族，pvz3d 无车）。
+- 教训：**"全写 8 个 skill"当时的 pack 只挑了 5 族核心视觉**——审计要按
+  模块清单对表，不能按"我觉得常用"挑；对表法已写进 catalog 映射节。
+
 ### U15 QA 取图链路（本项目自建，非 HPT 单元）
 - 页内 `__PVZ3D.pushShot(name)`：canvas.toDataURL → fetch POST → `qa/cap_server.js`(9226) 落盘。
 - gate bat 开头自起服务器；gate 脚本取图行已替换为 pushShot 三元式。
