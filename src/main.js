@@ -479,6 +479,9 @@
     if (t - fpsT > 1000) { fps = frames; frames = 0; fpsT = t; }
     requestAnimationFrame(loop);
   }
+  // slice 41 follow-up: direct scene entry — index.html#path boots straight
+  // into the forest-path scene (no game menu / seedbar); no hash = game default
+  if (typeof location !== 'undefined' && location.hash === '#path') setScene('path');
   requestAnimationFrame(loop);
 
   try {
