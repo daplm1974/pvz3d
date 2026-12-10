@@ -264,6 +264,9 @@
     }
     G.fernMesh = instGround(fernGeo(), 48);
     G.flwMesh = instGround(flowerClusterGeo(), 24);
+    // === slice 41: geometry builders exported for path.js (路侧蕨/花实例复用
+    // 同一份逐字几何)。纯增量导出，不改变 grass.js 自身行为。 ===
+    G._geo = { fernGeo: fernGeo, flowerClusterGeo: flowerClusterGeo };
     G.fernN = 0; G.flwN = 0;
     for (let i = 0; i < 26; i++) {
       const ang = rnd() * Math.PI * 2;

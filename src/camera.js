@@ -7,6 +7,10 @@
     goal: { yaw: 0.62, pitch: 0.85, dist: 12.0, target: [0, 0.6, 0] },
     eye: [0, 0, 0], view: null,
     fov: 55 * Math.PI / 180,
+    // === slice 41: follow mode (森林小路默认机位): main.js writes
+    // goal.target/yaw from 笑笑 state every frame; this flag only tells the
+    // input layer to skip drag-rotation (wheel zoom stays alive). ===
+    follow: false,
   });
 
   C.applyPreset = function (k, snap) {

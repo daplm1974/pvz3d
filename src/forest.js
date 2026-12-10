@@ -863,4 +863,18 @@
       R.useTex(0);
     }
   };
+
+  // === slice 41: shared tree/card builder kit exported for path.js (森林小路
+  // 场景的路侧植被复用同一套 proven builders，避免复制粘贴漂移)。纯增量导出，
+  // 不改变 forest.js 自身行为。 ===
+  F._kit = {
+    pushMesh: pushMesh,
+    pushCard: pushCard,
+    pushMeshSph: pushMeshSph,
+    clusterCards: clusterCards,
+    tubeGeo: tubeGeo,
+    expandTpl: expandTpl,
+    hsh: hsh,
+    GA: GA,
+  };
 })();

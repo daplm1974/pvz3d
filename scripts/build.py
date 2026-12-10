@@ -10,7 +10,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / 'src'
-ORDER = ['common.js', 'arena.js', 'mesh.js', 'texgen.js', 'sky.js', 'forest.js', 'grass.js', 'audio.js', 'economy.js', 'waves.js', 'house.js', 'plants.js', 'zombies.js', 'combat.js', 'camera.js', 'renderer.js', 'rain3d.js', 'main.js']
+ORDER = ['common.js', 'arena.js', 'mesh.js', 'texgen.js', 'sky.js', 'forest.js', 'grass.js', 'audio.js', 'economy.js', 'waves.js', 'house.js', 'plants.js', 'zombies.js', 'combat.js', 'camera.js', 'renderer.js', 'rain3d.js', 'weather.js', 'path.js', 'char.js', 'main.js']
 
 
 def build() -> bytes:

@@ -306,8 +306,18 @@
 - **slice 39 批量（用户指令"用桥的画法画房子"）**：HPT 桥段结构 kit（track_ground
   :2517-2666）重绘 house：battered 石基座+coping+木转角柱+桁架 X 撑+桥栏杆栈+
   伸缩缝+lantern bollard；材质降级 flat color（登记偏差）；gate 全绿 perf 1.15ms
+- **slice 40 批量（perf 阶梯）**：rAF 间隔 EMA 自动降档（渲染 scale 1/0.85/0.7/0.55
+  + 画质 high→med→low），持续超载 2.5s 触发、10s 恢复；Q 键手动复位；headless
+  CDP 门全绿（49 断言 + perf）
+- **slice 41 批量（森林小路场景）**：新 weather.js 9 档天气表（HPT glsl_common
+  :30-197 逐字 + D1 wetness 补齐）、path.js 样条土路（44.2m，gravel 族 + 路缘
+  碎石实例 + 拒绝采样 keep-out 审计）、char.js 笑笑植足步态（stance 脚世界坐标
+  钉死 = 无滑移数学保证，探针漂移 <1cm）+ idle 看花；renderer 三层天空
+  uZen/uMid/uHor + 天气光 rig（uLightC/uHemiSky/uHemiGround）；场景切换 V /
+  机位 C / 天气 T ,. 键；gate 47 断言全绿 + perf 1.00ms；截图 s41_iso/
+  s41_follow/s41_weather + 9 档天气图（偏差 D1-D8 登记 PORTING.md U55）
 - 移植方法论与全部单元 recipe 见 `docs/PORTING.md`（可 skill 化）
-- gate 全绿（5+9+11+8+9+7 + perf 0.91ms）；构建 125.0 KB 确定性 PASS
+- gate 全绿（5+9+11+8+9+7+47 + perf 1.00ms）；构建 262.1 KB 确定性 PASS
 
 ## 1. 架构契约（不可降级）
 

@@ -77,6 +77,12 @@
     'in vec3 vDir;',
     'uniform vec3 uSunDir;',
     'uniform vec3 uMoodT;',
+    // === slice 41: three-layer sky colors from the weather table (HPT
+    // sky_backdrop zenith/mid/horizon contract; pack/01 field list). Defaults
+    // below = pre-slice-41 hardcoded values so game mode keeps its look. ===
+    'uniform vec3 uZen;',
+    'uniform vec3 uMid;',
+    'uniform vec3 uHor;',
     'uniform float uStorm;',
     'uniform highp float uTimeS;',
     'out vec4 o;',
@@ -93,11 +99,10 @@
     '  return v;',
     '}',
     'void main() {',
-    '  vec3 ZEN = vec3(0.26, 0.42, 0.68);',
-    '  vec3 HOR = vec3(0.86, 0.72, 0.56);',
     '  vec3 GND = vec3(0.42, 0.50, 0.56);',
-    '  float t = smoothstep(-0.05, 0.55, vDir.y);',
-    '  vec3 col = mix(HOR, ZEN, pow(t, 0.8));',
+    // three-layer gradient: horizon -> mid -> zenith (weather-driven uniforms)
+    '  vec3 col = mix(uHor, uMid, smoothstep(0.0, 0.34, vDir.y));',
+    '  col = mix(col, uZen, smoothstep(0.28, 0.72, vDir.y));',
     '  col = mix(GND, col, smoothstep(-0.25, 0.0, vDir.y));',
     '  float az = atan(vDir.x, vDir.z);',
     '  float r2 = ridgedFbm(vec2(az * 4.6, 8.1));',
@@ -138,6 +143,13 @@
     'uniform sampler2D uAlb; uniform sampler2D uNrm;',
     'uniform float uUseTex; uniform float uNrmStr;',
     'uniform vec3 uCamPos; uniform float uWet;',
+    // === slice 41: weather-driven light rig (HPT glsl_common field contract:
+    // dir/color -> light dir+color, hemiSky/hemiGround -> hemisphere bounce).
+    // Defaults = the pre-slice-41 hardcoded values, so game mode is unchanged.
+    // FS-only names (VS never declares them) => no cross-stage precision clash. ===
+    'uniform vec3 uLightC;',
+    'uniform vec3 uHemiSky;',
+    'uniform vec3 uHemiGround;',
     'uniform highp float uTime;',
     'uniform float uDapple;',
     'out vec4 o;',
@@ -216,7 +228,7 @@
     '  }',
     '  alb = pow(alb, vec3(2.2));',
     '  float d = max(dot(n, normalize(uLight)), 0.0);',
-    '  vec3 amb = mix(vec3(0.10, 0.13, 0.09), vec3(0.30, 0.38, 0.44), 0.5 + 0.5 * n.y);',
+    '  vec3 amb = mix(uHemiGround, uHemiSky, 0.5 + 0.5 * n.y);',
     // === copied wet-ground model from HPT track_ground (puddle mask + fresnel sky) ===
     '  float puddle = 0.0;',
     '  if (uUseTex < 1.5 && uWet > 0.0) {',
@@ -232,7 +244,7 @@
     '    n = normalize(mix(n, vec3(0.0, 1.0, 0.0), puddle * 0.8));',
     '    alb *= mix(1.0, 0.55, puddle);',
     '  }',
-    '  vec3 col = alb * (amb + vec3(0.66, 0.60, 0.50) * d);',
+    '  vec3 col = alb * (amb + uLightC * d);',
     '  if (puddle > 0.01) {',
     '    vec3 V = normalize(uCamPos - vW);',
     '    vec3 Rf = reflect(-V, n);',
@@ -572,10 +584,16 @@
       splash: gl.getUniformLocation(pr, 'uSplash'),
       camPos: gl.getUniformLocation(pr, 'uCamPos'),
       wet: gl.getUniformLocation(pr, 'uWet'),
+      lightC: gl.getUniformLocation(pr, 'uLightC'),
+      hemiSky: gl.getUniformLocation(pr, 'uHemiSky'),
+      hemiGround: gl.getUniformLocation(pr, 'uHemiGround'),
     };
     gl.uniform1f(R.u.cull, 0);
     gl.uniform1f(R.u.fall, 0);
     gl.uniform1f(R.u.wet, 0);
+    gl.uniform3f(R.u.lightC, 0.66, 0.60, 0.50);
+    gl.uniform3f(R.u.hemiSky, 0.30, 0.38, 0.44);
+    gl.uniform3f(R.u.hemiGround, 0.10, 0.13, 0.09);
     gl.uniform3f(R.u.camRight, 1, 0, 0);
     gl.uniform3f(R.u.camUp, 0, 1, 0);
     gl.uniform1i(R.u.alb, 3);
@@ -671,6 +689,9 @@
       dapple: gl.getUniformLocation(R.instProg, 'uDapple'),
       wind: gl.getUniformLocation(R.instProg, 'uWind'),
       time: gl.getUniformLocation(R.instProg, 'uTime'),
+      lightC: gl.getUniformLocation(R.instProg, 'uLightC'),
+      hemiSky: gl.getUniformLocation(R.instProg, 'uHemiSky'),
+      hemiGround: gl.getUniformLocation(R.instProg, 'uHemiGround'),
     };
     gl.uniform1f(R.iu.wind, 0);
     gl.uniform1f(R.iu.useTex, 0);
@@ -679,6 +700,9 @@
     gl.uniform1f(R.iu.dapple, 0);
     gl.uniform1f(R.iu.alpha, 1);
     gl.uniform1f(R.iu.unlit, 0);
+    gl.uniform3f(R.iu.lightC, 0.66, 0.60, 0.50);
+    gl.uniform3f(R.iu.hemiSky, 0.30, 0.38, 0.44);
+    gl.uniform3f(R.iu.hemiGround, 0.10, 0.13, 0.09);
     // post program + fullscreen triangle
     const pvs = gl.createShader(gl.VERTEX_SHADER);
     gl.shaderSource(pvs, PVS); gl.compileShader(pvs);
@@ -764,7 +788,13 @@
       storm: gl.getUniformLocation(R.skyProg, 'uStorm'),
       timeS: gl.getUniformLocation(R.skyProg, 'uTimeS'),
       moodT: gl.getUniformLocation(R.skyProg, 'uMoodT'),
+      zen: gl.getUniformLocation(R.skyProg, 'uZen'),
+      mid: gl.getUniformLocation(R.skyProg, 'uMid'),
+      hor: gl.getUniformLocation(R.skyProg, 'uHor'),
     };
+    gl.uniform3f(R.su.zen, 0.26, 0.42, 0.68);
+    gl.uniform3f(R.su.mid, 0.60, 0.59, 0.63);
+    gl.uniform3f(R.su.hor, 0.86, 0.72, 0.56);
     R.fboW = 0; R.fboH = 0;
     gl.enable(gl.DEPTH_TEST);
     gl.clearColor(0.55, 0.68, 0.80, 1);
@@ -924,11 +954,18 @@
     gl.uniform3f(R.su.fwd, R.fwd[0], R.fwd[1], R.fwd[2]);
     gl.uniform1f(R.su.tan, R.tanV);
     gl.uniform1f(R.su.aspect, R.w / R.h);
-    gl.uniform1f(R.su.storm, R.rainV || 0);
+    gl.uniform1f(R.su.storm, R.wxStorm !== undefined ? R.wxStorm : (R.rainV || 0));
     gl.uniform1f(R.su.timeS, R.skyT || 0);
     const mt = R.moodSky || [1, 1, 1];
     gl.uniform3f(R.su.moodT, mt[0], mt[1], mt[2]);
-    gl.uniform3f(R.su.sun, -0.44, 0.78, 0.39);
+    // three-layer sky: weather table values or pre-slice-41 defaults
+    const sz = R.skyZen || [0.26, 0.42, 0.68];
+    const sm = R.skyMid || [0.60, 0.59, 0.63];
+    const sh = R.skyHor || [0.86, 0.72, 0.56];
+    gl.uniform3f(R.su.zen, sz[0], sz[1], sz[2]);
+    gl.uniform3f(R.su.mid, sm[0], sm[1], sm[2]);
+    gl.uniform3f(R.su.hor, sh[0], sh[1], sh[2]);
+    gl.uniform3f(R.su.sun, R.wx ? R.wxDir[0] : -0.44, R.wx ? R.wxDir[1] : 0.78, R.wx ? R.wxDir[2] : 0.39);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
     gl.enable(gl.DEPTH_TEST);
@@ -967,7 +1004,14 @@
     gl.uniformMatrix4fv(R.iu.view, false, R.curView);
     gl.uniform1f(R.iu.uvScale, 1);
     if (PV.Cam && PV.Cam.eye) gl.uniform3f(R.iu.camPos, PV.Cam.eye[0], PV.Cam.eye[1], PV.Cam.eye[2]);
-    gl.uniform3f(R.iu.light, -0.45, 0.80, 0.40);
+    const ild = R.wx ? R.wxDir : [-0.45, 0.80, 0.40];
+    gl.uniform3f(R.iu.light, ild[0], ild[1], ild[2]);
+    const ilc = R.wx ? [R.wx.color[0] * 0.52, R.wx.color[1] * 0.52, R.wx.color[2] * 0.52] : [0.66, 0.60, 0.50];
+    const ihs = R.wx ? R.wx.hemiSky : [0.30, 0.38, 0.44];
+    const ihg = R.wx ? R.wx.hemiGround : [0.10, 0.13, 0.09];
+    gl.uniform3f(R.iu.lightC, ilc[0], ilc[1], ilc[2]);
+    gl.uniform3f(R.iu.hemiSky, ihs[0], ihs[1], ihs[2]);
+    gl.uniform3f(R.iu.hemiGround, ihg[0], ihg[1], ihg[2]);
     gl.uniform3f(R.iu.mul, 1, 1, 1);
     gl.uniform1f(R.iu.alpha, 1);
     gl.uniform1f(R.iu.unlit, 0);
@@ -1001,7 +1045,19 @@
     R.fwd = [-view[2], -view[6], -view[10]];
     R.tanV = 1 / proj[5];
     if (PV.Cam && PV.Cam.eye) gl.uniform3f(R.u.camPos, PV.Cam.eye[0], PV.Cam.eye[1], PV.Cam.eye[2]);
-    gl.uniform3f(R.u.light, -0.45, 0.80, 0.40);
+    // === slice 41: weather light rig. R.wx set => preset dir/color/hemi drive
+    // light dir + color + hemisphere bounce; null => pre-slice-41 hardcoded look.
+    // color->lightC mapping: preset color (HDR ~0.78-1.38) * 0.52 lands the
+    // brightest tier (goldmist 1.38) near the old fixed 0.66 peak (registered
+    // adaptation, pack/01 note: dir/color/hemi feed the lighting directly). ===
+    const ld = R.wx ? R.wxDir : [-0.45, 0.80, 0.40];
+    gl.uniform3f(R.u.light, ld[0], ld[1], ld[2]);
+    const lc = R.wx ? [R.wx.color[0] * 0.52, R.wx.color[1] * 0.52, R.wx.color[2] * 0.52] : [0.66, 0.60, 0.50];
+    const hs = R.wx ? R.wx.hemiSky : [0.30, 0.38, 0.44];
+    const hg = R.wx ? R.wx.hemiGround : [0.10, 0.13, 0.09];
+    gl.uniform3f(R.u.lightC, lc[0], lc[1], lc[2]);
+    gl.uniform3f(R.u.hemiSky, hs[0], hs[1], hs[2]);
+    gl.uniform3f(R.u.hemiGround, hg[0], hg[1], hg[2]);
     gl.uniform3f(R.u.mul, 1, 1, 1);
     gl.uniform1f(R.u.alpha, 1);
     gl.uniform1f(R.u.unlit, 0);
@@ -1067,13 +1123,66 @@
     R.moodExp = v ? 0.90 : 1.0;
   };
 
-  // rain weather: setRain(0|1, timeSeconds); wet ground follows rain
+  // rain weather: setRain(0|1, timeSeconds); wet ground follows rain.
+  // slice 41: in path scene the wet chain is driven by weather wetness
+  // (R.setWet), not the rain toggle — setRain keeps rainV/SSR bookkeeping and
+  // defers the wet uniform to wetV there (registered: game mode unchanged).
   R.setRain = function (v, t) {
     R.rainV = v; R.rainT = t;
+    const wet = PV.SCENE === 'path' ? (R.wetV || 0) : v;
     R.gl.useProgram(R.prog);
-    R.gl.uniform1f(R.u.wet, v);
+    R.gl.uniform1f(R.u.wet, wet);
     R.gl.useProgram(R.postProg);
-    R.gl.uniform1f(R.pu.ssr, v * (R.ssrOn === undefined ? 1 : R.ssrOn));
+    R.gl.uniform1f(R.pu.ssr, wet * (R.ssrOn === undefined ? 1 : R.ssrOn));
+  };
+
+  // === slice 41: wetness slider (weather wetness -> slippery chain + SSR gate)
+  R.setWet = function (v) {
+    R.wetV = v;
+    const wet = PV.SCENE === 'path' ? v : (R.rainV || 0);
+    R.gl.useProgram(R.prog);
+    R.gl.uniform1f(R.u.wet, wet);
+    R.gl.useProgram(R.postProg);
+    R.gl.uniform1f(R.pu.ssr, wet * (R.ssrOn === undefined ? 1 : R.ssrOn));
+  };
+
+  // === slice 41: apply a weather preset (pack/01 field contract -> host
+  // consumers). Unknown keys never reach here (PV.Weather falls back first).
+  // tyndallStrength/cloudBright/cloudDark: no godray/cloud-tint consumer in
+  // host — ignored and registered as deviations D2/D3, they do NOT touch
+  // exposure (pack/01 rule). ===
+  R.setWeather = function (pr, key) {
+    R.wx = pr;
+    R.wxKey = key;
+    const d = pr.dir;
+    const l = Math.hypot(d[0], d[1], d[2]) || 1;
+    R.wxDir = [d[0] / l, d[1] / l, d[2] / l];
+    R.skyZen = pr.skyZenith;
+    R.skyMid = pr.skyMid;
+    R.skyHor = pr.skyHorizon;
+    R.moodFog = pr.fogColor;      // fog color override (frame/drawInstanced read moodFog)
+    R.moodSky = null;             // weather owns the sky tint now
+    R.moodExp = 1.0;
+    R.wxStorm = (key === 'downpour') ? 1 : 0; // HPT sky_backdrop :504 storm gate
+    R.userExp = pr.exposure;      // exposure -> tone map (setTime)
+    R.rainD = pr.rainDensity;     // 3D streak density (rain3d subset draw)
+    R.setWet(pr.wetness);
+    R.setRain(pr.rainDensity > 0.02 ? Math.min(1, pr.rainOpacity / 1.2) : 0, R.rainT || 0);
+  };
+
+  // === slice 41: drop back to the game-mode look (scene switch path -> game)
+  R.clearWeather = function () {
+    R.wx = null;
+    R.wxKey = null;
+    R.skyZen = null; R.skyMid = null; R.skyHor = null;
+    R.wxStorm = undefined;
+    R.userExp = 1;
+    R.rainD = 0;
+    R.moodFog = R.moodV ? [0.58, 0.64, 0.68] : null;
+    R.moodSky = R.moodV ? [0.80, 0.85, 0.90] : [1, 1, 1];
+    R.moodExp = R.moodV ? 0.90 : 1.0;
+    R.setWet(0);
+    R.setRain(R.rainV || 0, R.rainT || 0);
   };
 
   // camera basis for billboard leaf cards (rows of the view rotation)

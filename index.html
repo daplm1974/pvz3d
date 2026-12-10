@@ -56,6 +56,10 @@
   PV.FILTER = 0;
   // weather mood (HPT glsl_common :178 MIST): 0 clear / 1 mist
   PV.MOOD = 0;
+  // === slice 41: scene mode — 'game' (森林草坪塔防, default) / 'path'
+  // (森林小路: 样条土路 + 笑笑行走 + 9 档天气驱动). Renderer reads this to
+  // route the wet chain (setRain/setWet) without a load-order dependency. ===
+  PV.SCENE = 'game';
   // post-chain gates per preset (HPT glsl_common :274-277 pattern): kuh/ssr off on low
   PV.QUALITY = { low: { dpr: 1.0, kuh: 0, ssr: 0 }, med: { dpr: 1.25, kuh: 1, ssr: 1 }, high: { dpr: 1.5, kuh: 1, ssr: 1 } };
   PV.QUALITY_KEY = 'med';
@@ -1832,6 +1836,20 @@
       R.useTex(0);
     }
   };
+
+  // === slice 41: shared tree/card builder kit exported for path.js (森林小路
+  // 场景的路侧植被复用同一套 proven builders，避免复制粘贴漂移)。纯增量导出，
+  // 不改变 forest.js 自身行为。 ===
+  F._kit = {
+    pushMesh: pushMesh,
+    pushCard: pushCard,
+    pushMeshSph: pushMeshSph,
+    clusterCards: clusterCards,
+    tubeGeo: tubeGeo,
+    expandTpl: expandTpl,
+    hsh: hsh,
+    GA: GA,
+  };
 })();
 </script>
 <script>
@@ -2101,6 +2119,9 @@
     }
     G.fernMesh = instGround(fernGeo(), 48);
     G.flwMesh = instGround(flowerClusterGeo(), 24);
+    // === slice 41: geometry builders exported for path.js (路侧蕨/花实例复用
+    // 同一份逐字几何)。纯增量导出，不改变 grass.js 自身行为。 ===
+    G._geo = { fernGeo: fernGeo, flowerClusterGeo: flowerClusterGeo };
     G.fernN = 0; G.flwN = 0;
     for (let i = 0; i < 26; i++) {
       const ang = rnd() * Math.PI * 2;
@@ -2917,6 +2938,10 @@
     goal: { yaw: 0.62, pitch: 0.85, dist: 12.0, target: [0, 0.6, 0] },
     eye: [0, 0, 0], view: null,
     fov: 55 * Math.PI / 180,
+    // === slice 41: follow mode (森林小路默认机位): main.js writes
+    // goal.target/yaw from 笑笑 state every frame; this flag only tells the
+    // input layer to skip drag-rotation (wheel zoom stays alive). ===
+    follow: false,
   });
 
   C.applyPreset = function (k, snap) {
@@ -3063,6 +3088,12 @@
     'in vec3 vDir;',
     'uniform vec3 uSunDir;',
     'uniform vec3 uMoodT;',
+    // === slice 41: three-layer sky colors from the weather table (HPT
+    // sky_backdrop zenith/mid/horizon contract; pack/01 field list). Defaults
+    // below = pre-slice-41 hardcoded values so game mode keeps its look. ===
+    'uniform vec3 uZen;',
+    'uniform vec3 uMid;',
+    'uniform vec3 uHor;',
     'uniform float uStorm;',
     'uniform highp float uTimeS;',
     'out vec4 o;',
@@ -3079,11 +3110,10 @@
     '  return v;',
     '}',
     'void main() {',
-    '  vec3 ZEN = vec3(0.26, 0.42, 0.68);',
-    '  vec3 HOR = vec3(0.86, 0.72, 0.56);',
     '  vec3 GND = vec3(0.42, 0.50, 0.56);',
-    '  float t = smoothstep(-0.05, 0.55, vDir.y);',
-    '  vec3 col = mix(HOR, ZEN, pow(t, 0.8));',
+    // three-layer gradient: horizon -> mid -> zenith (weather-driven uniforms)
+    '  vec3 col = mix(uHor, uMid, smoothstep(0.0, 0.34, vDir.y));',
+    '  col = mix(col, uZen, smoothstep(0.28, 0.72, vDir.y));',
     '  col = mix(GND, col, smoothstep(-0.25, 0.0, vDir.y));',
     '  float az = atan(vDir.x, vDir.z);',
     '  float r2 = ridgedFbm(vec2(az * 4.6, 8.1));',
@@ -3124,6 +3154,13 @@
     'uniform sampler2D uAlb; uniform sampler2D uNrm;',
     'uniform float uUseTex; uniform float uNrmStr;',
     'uniform vec3 uCamPos; uniform float uWet;',
+    // === slice 41: weather-driven light rig (HPT glsl_common field contract:
+    // dir/color -> light dir+color, hemiSky/hemiGround -> hemisphere bounce).
+    // Defaults = the pre-slice-41 hardcoded values, so game mode is unchanged.
+    // FS-only names (VS never declares them) => no cross-stage precision clash. ===
+    'uniform vec3 uLightC;',
+    'uniform vec3 uHemiSky;',
+    'uniform vec3 uHemiGround;',
     'uniform highp float uTime;',
     'uniform float uDapple;',
     'out vec4 o;',
@@ -3202,7 +3239,7 @@
     '  }',
     '  alb = pow(alb, vec3(2.2));',
     '  float d = max(dot(n, normalize(uLight)), 0.0);',
-    '  vec3 amb = mix(vec3(0.10, 0.13, 0.09), vec3(0.30, 0.38, 0.44), 0.5 + 0.5 * n.y);',
+    '  vec3 amb = mix(uHemiGround, uHemiSky, 0.5 + 0.5 * n.y);',
     // === copied wet-ground model from HPT track_ground (puddle mask + fresnel sky) ===
     '  float puddle = 0.0;',
     '  if (uUseTex < 1.5 && uWet > 0.0) {',
@@ -3218,7 +3255,7 @@
     '    n = normalize(mix(n, vec3(0.0, 1.0, 0.0), puddle * 0.8));',
     '    alb *= mix(1.0, 0.55, puddle);',
     '  }',
-    '  vec3 col = alb * (amb + vec3(0.66, 0.60, 0.50) * d);',
+    '  vec3 col = alb * (amb + uLightC * d);',
     '  if (puddle > 0.01) {',
     '    vec3 V = normalize(uCamPos - vW);',
     '    vec3 Rf = reflect(-V, n);',
@@ -3558,10 +3595,16 @@
       splash: gl.getUniformLocation(pr, 'uSplash'),
       camPos: gl.getUniformLocation(pr, 'uCamPos'),
       wet: gl.getUniformLocation(pr, 'uWet'),
+      lightC: gl.getUniformLocation(pr, 'uLightC'),
+      hemiSky: gl.getUniformLocation(pr, 'uHemiSky'),
+      hemiGround: gl.getUniformLocation(pr, 'uHemiGround'),
     };
     gl.uniform1f(R.u.cull, 0);
     gl.uniform1f(R.u.fall, 0);
     gl.uniform1f(R.u.wet, 0);
+    gl.uniform3f(R.u.lightC, 0.66, 0.60, 0.50);
+    gl.uniform3f(R.u.hemiSky, 0.30, 0.38, 0.44);
+    gl.uniform3f(R.u.hemiGround, 0.10, 0.13, 0.09);
     gl.uniform3f(R.u.camRight, 1, 0, 0);
     gl.uniform3f(R.u.camUp, 0, 1, 0);
     gl.uniform1i(R.u.alb, 3);
@@ -3657,6 +3700,9 @@
       dapple: gl.getUniformLocation(R.instProg, 'uDapple'),
       wind: gl.getUniformLocation(R.instProg, 'uWind'),
       time: gl.getUniformLocation(R.instProg, 'uTime'),
+      lightC: gl.getUniformLocation(R.instProg, 'uLightC'),
+      hemiSky: gl.getUniformLocation(R.instProg, 'uHemiSky'),
+      hemiGround: gl.getUniformLocation(R.instProg, 'uHemiGround'),
     };
     gl.uniform1f(R.iu.wind, 0);
     gl.uniform1f(R.iu.useTex, 0);
@@ -3665,6 +3711,9 @@
     gl.uniform1f(R.iu.dapple, 0);
     gl.uniform1f(R.iu.alpha, 1);
     gl.uniform1f(R.iu.unlit, 0);
+    gl.uniform3f(R.iu.lightC, 0.66, 0.60, 0.50);
+    gl.uniform3f(R.iu.hemiSky, 0.30, 0.38, 0.44);
+    gl.uniform3f(R.iu.hemiGround, 0.10, 0.13, 0.09);
     // post program + fullscreen triangle
     const pvs = gl.createShader(gl.VERTEX_SHADER);
     gl.shaderSource(pvs, PVS); gl.compileShader(pvs);
@@ -3750,7 +3799,13 @@
       storm: gl.getUniformLocation(R.skyProg, 'uStorm'),
       timeS: gl.getUniformLocation(R.skyProg, 'uTimeS'),
       moodT: gl.getUniformLocation(R.skyProg, 'uMoodT'),
+      zen: gl.getUniformLocation(R.skyProg, 'uZen'),
+      mid: gl.getUniformLocation(R.skyProg, 'uMid'),
+      hor: gl.getUniformLocation(R.skyProg, 'uHor'),
     };
+    gl.uniform3f(R.su.zen, 0.26, 0.42, 0.68);
+    gl.uniform3f(R.su.mid, 0.60, 0.59, 0.63);
+    gl.uniform3f(R.su.hor, 0.86, 0.72, 0.56);
     R.fboW = 0; R.fboH = 0;
     gl.enable(gl.DEPTH_TEST);
     gl.clearColor(0.55, 0.68, 0.80, 1);
@@ -3910,11 +3965,18 @@
     gl.uniform3f(R.su.fwd, R.fwd[0], R.fwd[1], R.fwd[2]);
     gl.uniform1f(R.su.tan, R.tanV);
     gl.uniform1f(R.su.aspect, R.w / R.h);
-    gl.uniform1f(R.su.storm, R.rainV || 0);
+    gl.uniform1f(R.su.storm, R.wxStorm !== undefined ? R.wxStorm : (R.rainV || 0));
     gl.uniform1f(R.su.timeS, R.skyT || 0);
     const mt = R.moodSky || [1, 1, 1];
     gl.uniform3f(R.su.moodT, mt[0], mt[1], mt[2]);
-    gl.uniform3f(R.su.sun, -0.44, 0.78, 0.39);
+    // three-layer sky: weather table values or pre-slice-41 defaults
+    const sz = R.skyZen || [0.26, 0.42, 0.68];
+    const sm = R.skyMid || [0.60, 0.59, 0.63];
+    const sh = R.skyHor || [0.86, 0.72, 0.56];
+    gl.uniform3f(R.su.zen, sz[0], sz[1], sz[2]);
+    gl.uniform3f(R.su.mid, sm[0], sm[1], sm[2]);
+    gl.uniform3f(R.su.hor, sh[0], sh[1], sh[2]);
+    gl.uniform3f(R.su.sun, R.wx ? R.wxDir[0] : -0.44, R.wx ? R.wxDir[1] : 0.78, R.wx ? R.wxDir[2] : 0.39);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
     gl.enable(gl.DEPTH_TEST);
@@ -3953,7 +4015,14 @@
     gl.uniformMatrix4fv(R.iu.view, false, R.curView);
     gl.uniform1f(R.iu.uvScale, 1);
     if (PV.Cam && PV.Cam.eye) gl.uniform3f(R.iu.camPos, PV.Cam.eye[0], PV.Cam.eye[1], PV.Cam.eye[2]);
-    gl.uniform3f(R.iu.light, -0.45, 0.80, 0.40);
+    const ild = R.wx ? R.wxDir : [-0.45, 0.80, 0.40];
+    gl.uniform3f(R.iu.light, ild[0], ild[1], ild[2]);
+    const ilc = R.wx ? [R.wx.color[0] * 0.52, R.wx.color[1] * 0.52, R.wx.color[2] * 0.52] : [0.66, 0.60, 0.50];
+    const ihs = R.wx ? R.wx.hemiSky : [0.30, 0.38, 0.44];
+    const ihg = R.wx ? R.wx.hemiGround : [0.10, 0.13, 0.09];
+    gl.uniform3f(R.iu.lightC, ilc[0], ilc[1], ilc[2]);
+    gl.uniform3f(R.iu.hemiSky, ihs[0], ihs[1], ihs[2]);
+    gl.uniform3f(R.iu.hemiGround, ihg[0], ihg[1], ihg[2]);
     gl.uniform3f(R.iu.mul, 1, 1, 1);
     gl.uniform1f(R.iu.alpha, 1);
     gl.uniform1f(R.iu.unlit, 0);
@@ -3987,7 +4056,19 @@
     R.fwd = [-view[2], -view[6], -view[10]];
     R.tanV = 1 / proj[5];
     if (PV.Cam && PV.Cam.eye) gl.uniform3f(R.u.camPos, PV.Cam.eye[0], PV.Cam.eye[1], PV.Cam.eye[2]);
-    gl.uniform3f(R.u.light, -0.45, 0.80, 0.40);
+    // === slice 41: weather light rig. R.wx set => preset dir/color/hemi drive
+    // light dir + color + hemisphere bounce; null => pre-slice-41 hardcoded look.
+    // color->lightC mapping: preset color (HDR ~0.78-1.38) * 0.52 lands the
+    // brightest tier (goldmist 1.38) near the old fixed 0.66 peak (registered
+    // adaptation, pack/01 note: dir/color/hemi feed the lighting directly). ===
+    const ld = R.wx ? R.wxDir : [-0.45, 0.80, 0.40];
+    gl.uniform3f(R.u.light, ld[0], ld[1], ld[2]);
+    const lc = R.wx ? [R.wx.color[0] * 0.52, R.wx.color[1] * 0.52, R.wx.color[2] * 0.52] : [0.66, 0.60, 0.50];
+    const hs = R.wx ? R.wx.hemiSky : [0.30, 0.38, 0.44];
+    const hg = R.wx ? R.wx.hemiGround : [0.10, 0.13, 0.09];
+    gl.uniform3f(R.u.lightC, lc[0], lc[1], lc[2]);
+    gl.uniform3f(R.u.hemiSky, hs[0], hs[1], hs[2]);
+    gl.uniform3f(R.u.hemiGround, hg[0], hg[1], hg[2]);
     gl.uniform3f(R.u.mul, 1, 1, 1);
     gl.uniform1f(R.u.alpha, 1);
     gl.uniform1f(R.u.unlit, 0);
@@ -4053,13 +4134,66 @@
     R.moodExp = v ? 0.90 : 1.0;
   };
 
-  // rain weather: setRain(0|1, timeSeconds); wet ground follows rain
+  // rain weather: setRain(0|1, timeSeconds); wet ground follows rain.
+  // slice 41: in path scene the wet chain is driven by weather wetness
+  // (R.setWet), not the rain toggle — setRain keeps rainV/SSR bookkeeping and
+  // defers the wet uniform to wetV there (registered: game mode unchanged).
   R.setRain = function (v, t) {
     R.rainV = v; R.rainT = t;
+    const wet = PV.SCENE === 'path' ? (R.wetV || 0) : v;
     R.gl.useProgram(R.prog);
-    R.gl.uniform1f(R.u.wet, v);
+    R.gl.uniform1f(R.u.wet, wet);
     R.gl.useProgram(R.postProg);
-    R.gl.uniform1f(R.pu.ssr, v * (R.ssrOn === undefined ? 1 : R.ssrOn));
+    R.gl.uniform1f(R.pu.ssr, wet * (R.ssrOn === undefined ? 1 : R.ssrOn));
+  };
+
+  // === slice 41: wetness slider (weather wetness -> slippery chain + SSR gate)
+  R.setWet = function (v) {
+    R.wetV = v;
+    const wet = PV.SCENE === 'path' ? v : (R.rainV || 0);
+    R.gl.useProgram(R.prog);
+    R.gl.uniform1f(R.u.wet, wet);
+    R.gl.useProgram(R.postProg);
+    R.gl.uniform1f(R.pu.ssr, wet * (R.ssrOn === undefined ? 1 : R.ssrOn));
+  };
+
+  // === slice 41: apply a weather preset (pack/01 field contract -> host
+  // consumers). Unknown keys never reach here (PV.Weather falls back first).
+  // tyndallStrength/cloudBright/cloudDark: no godray/cloud-tint consumer in
+  // host — ignored and registered as deviations D2/D3, they do NOT touch
+  // exposure (pack/01 rule). ===
+  R.setWeather = function (pr, key) {
+    R.wx = pr;
+    R.wxKey = key;
+    const d = pr.dir;
+    const l = Math.hypot(d[0], d[1], d[2]) || 1;
+    R.wxDir = [d[0] / l, d[1] / l, d[2] / l];
+    R.skyZen = pr.skyZenith;
+    R.skyMid = pr.skyMid;
+    R.skyHor = pr.skyHorizon;
+    R.moodFog = pr.fogColor;      // fog color override (frame/drawInstanced read moodFog)
+    R.moodSky = null;             // weather owns the sky tint now
+    R.moodExp = 1.0;
+    R.wxStorm = (key === 'downpour') ? 1 : 0; // HPT sky_backdrop :504 storm gate
+    R.userExp = pr.exposure;      // exposure -> tone map (setTime)
+    R.rainD = pr.rainDensity;     // 3D streak density (rain3d subset draw)
+    R.setWet(pr.wetness);
+    R.setRain(pr.rainDensity > 0.02 ? Math.min(1, pr.rainOpacity / 1.2) : 0, R.rainT || 0);
+  };
+
+  // === slice 41: drop back to the game-mode look (scene switch path -> game)
+  R.clearWeather = function () {
+    R.wx = null;
+    R.wxKey = null;
+    R.skyZen = null; R.skyMid = null; R.skyHor = null;
+    R.wxStorm = undefined;
+    R.userExp = 1;
+    R.rainD = 0;
+    R.moodFog = R.moodV ? [0.58, 0.64, 0.68] : null;
+    R.moodSky = R.moodV ? [0.80, 0.85, 0.90] : [1, 1, 1];
+    R.moodExp = R.moodV ? 0.90 : 1.0;
+    R.setWet(0);
+    R.setRain(R.rainV || 0, R.rainT || 0);
   };
 
   // camera basis for billboard leaf cards (rows of the view rotation)
@@ -4210,8 +4344,12 @@
     gl.bindVertexArray(null);
   };
 
-  R3.draw = function (R) {
+  // slice 41: frac = weather rainDensity/2 subset draw (0.15..1); game mode
+  // calls draw(R) => frac undefined => full count (unchanged behavior)
+  R3.draw = function (R, frac) {
     const gl = R.gl;
+    const f = Math.min(1, Math.max(0.15, frac === undefined ? 1 : frac));
+    const n = Math.max(6, Math.round(R3.count * f / 6) * 6); // 6 verts per streak
     gl.uniform1f(R.u.cull, 1);
     gl.uniform1f(R.u.fall, 1);
     R.setUnlit(1);
@@ -4220,7 +4358,7 @@
     R.setModel(PV.m4.ident());
     R.setColor(1, 1, 1);
     R.bind(R3.vao);
-    R.draw(R3.count);
+    R.draw(n);
     R.endBlend();
     // === splash burst pass (HPT fx_rain raindrop ground impacts) ===
     gl.uniform1f(R.u.splash, 1);
@@ -4242,6 +4380,1084 @@
 })();
 </script>
 <script>
+// === slice 41: weather.js — 9-tier dynamic weather table (HPT glsl_common.js
+// :30-197 verbatim via skills/pack/01-weather-presets.md) + apply rules (:254-256
+// spirit: unknown key -> overcast fallback). Table-driven rendering: drive source
+// = PV.Weather events (keys ,/. / T auto-cycle / hooks), consumers = renderer
+// sky/fog/light/wet/rain-fx setters. ===
+(function () {
+  'use strict';
+  const PV = window.PV;
+  const W = (PV.Weather = {
+    key: 'clear',
+    auto: false,
+    autoT: 0,
+    autoEvery: 12, // seconds per tier in auto-cycle (spec: "change tier every N seconds")
+  });
+
+  // === copied verbatim from HPT glsl_common.js WEATHER_PRESETS (:30-197) ===
+  // field contract: every tier isomorphic 15+ fields; a missing field = black
+  // sky/fog for that tier (whole-table isomorphism is the contract)
+  PV.WEATHER_PRESETS = {
+    drizzle: {
+      label: 'DRIZZLE',
+      dir: [-0.40, 0.48, 0.78],
+      color: [1.14, 1.13, 1.10],
+      hemiSky: [0.25, 0.34, 0.44],
+      hemiGround: [0.068, 0.078, 0.056],
+      fogColor: [0.52, 0.60, 0.66],
+      skyZenith: [0.15, 0.25, 0.39],
+      skyMid: [0.38, 0.48, 0.58],
+      skyHorizon: [0.66, 0.73, 0.78],
+      cloudBright: [0.92, 0.94, 0.96],
+      cloudDark: [0.20, 0.26, 0.34],
+      tyndallColor: [0.94, 0.95, 0.88],
+      tyndallStrength: 0.72,
+      exposure: 0.90,
+      rainDensity: 0.58,
+      rainOpacity: 0.62,
+      wetness: 0.74,
+    },
+    overcast: {
+      label: 'RAIN',
+      dir: [-0.36, 0.54, 0.76],
+      color: [1.04, 1.07, 1.12],
+      hemiSky: [0.22, 0.31, 0.40],
+      hemiGround: [0.055, 0.068, 0.048],
+      fogColor: [0.46, 0.55, 0.63],
+      skyZenith: [0.13, 0.22, 0.34],
+      skyMid: [0.33, 0.43, 0.53],
+      skyHorizon: [0.58, 0.66, 0.73],
+      cloudBright: [0.86, 0.90, 0.94],
+      cloudDark: [0.16, 0.22, 0.30],
+      tyndallColor: [0.80, 0.89, 0.96],
+      tyndallStrength: 0.56,
+      exposure: 0.90,
+      rainDensity: 1.45,
+      rainOpacity: 1.18,
+    },
+    storm_break: {
+      label: 'GODRAY',
+      dir: [-0.44, 0.42, 0.79],
+      color: [1.18, 1.12, 1.02],
+      hemiSky: [0.24, 0.31, 0.40],
+      hemiGround: [0.075, 0.080, 0.062],
+      fogColor: [0.50, 0.55, 0.60],
+      skyZenith: [0.13, 0.21, 0.32],
+      skyMid: [0.33, 0.42, 0.52],
+      skyHorizon: [0.64, 0.66, 0.67],
+      cloudBright: [0.95, 0.93, 0.88],
+      cloudDark: [0.16, 0.22, 0.30],
+      tyndallColor: [0.98, 0.92, 0.80],
+      tyndallStrength: 0.72,
+      exposure: 0.90,
+      rainDensity: 1.15,
+      rainOpacity: 1.05,
+    },
+    downpour: {
+      label: 'STORM',
+      dir: [-0.30, 0.60, 0.74],
+      color: [0.78, 0.84, 0.90],
+      hemiSky: [0.20, 0.25, 0.31],
+      hemiGround: [0.052, 0.060, 0.050],
+      fogColor: [0.38, 0.43, 0.48],
+      skyZenith: [0.12, 0.16, 0.21],
+      skyMid: [0.25, 0.30, 0.36],
+      skyHorizon: [0.46, 0.51, 0.55],
+      cloudBright: [0.62, 0.67, 0.72],
+      cloudDark: [0.13, 0.16, 0.21],
+      tyndallColor: [0.64, 0.72, 0.80],
+      tyndallStrength: 0.28,
+      exposure: 0.92,
+      rainDensity: 1.95,
+      rainOpacity: 1.50,
+    },
+    dusk: {
+      label: 'DUSK',
+      dir: [-0.52, 0.26, 0.81],
+      color: [1.26, 0.92, 0.68],
+      hemiSky: [0.22, 0.26, 0.38],
+      hemiGround: [0.070, 0.062, 0.058],
+      fogColor: [0.46, 0.44, 0.48],
+      skyZenith: [0.12, 0.15, 0.27],
+      skyMid: [0.34, 0.32, 0.42],
+      skyHorizon: [0.74, 0.56, 0.46],
+      cloudBright: [0.96, 0.76, 0.62],
+      cloudDark: [0.16, 0.17, 0.26],
+      tyndallColor: [1.05, 0.76, 0.52],
+      tyndallStrength: 0.78,
+      exposure: 0.92,
+      rainDensity: 1.05,
+      rainOpacity: 0.96,
+    },
+    dawn: {
+      label: 'DAWN',
+      dir: [0.48, 0.24, 0.84],
+      color: [1.32, 1.08, 0.78],
+      hemiSky: [0.28, 0.34, 0.44],
+      hemiGround: [0.085, 0.078, 0.062],
+      fogColor: [0.64, 0.58, 0.52],
+      skyZenith: [0.16, 0.24, 0.38],
+      skyMid: [0.46, 0.46, 0.50],
+      skyHorizon: [0.88, 0.74, 0.56],
+      cloudBright: [1.00, 0.90, 0.72],
+      cloudDark: [0.22, 0.25, 0.33],
+      tyndallColor: [1.14, 0.92, 0.62],
+      tyndallStrength: 0.88,
+      exposure: 0.90,
+      rainDensity: 0.62,
+      rainOpacity: 0.72,
+    },
+    goldmist: {
+      label: 'GOLDMIST',
+      dir: [-0.46, 0.28, 0.84],
+      color: [1.38, 1.08, 0.66],
+      hemiSky: [0.30, 0.32, 0.38],
+      hemiGround: [0.095, 0.080, 0.055],
+      fogColor: [0.68, 0.56, 0.40],
+      skyZenith: [0.14, 0.20, 0.30],
+      skyMid: [0.46, 0.40, 0.34],
+      skyHorizon: [0.94, 0.74, 0.44],
+      cloudBright: [1.05, 0.88, 0.58],
+      cloudDark: [0.20, 0.19, 0.22],
+      tyndallColor: [1.22, 0.90, 0.46],
+      tyndallStrength: 0.98,
+      exposure: 0.90,
+      rainDensity: 0.78,
+      rainOpacity: 0.84,
+      wetness: 0.76,
+    },
+    clear: {
+      label: 'CLEAR',
+      dir: [-0.42, 0.58, 0.70],
+      color: [1.28, 1.22, 1.12],
+      hemiSky: [0.28, 0.44, 0.66],
+      hemiGround: [0.10, 0.105, 0.075],
+      fogColor: [0.54, 0.66, 0.78],
+      skyZenith: [0.10, 0.28, 0.58],
+      skyMid: [0.34, 0.54, 0.76],
+      skyHorizon: [0.76, 0.84, 0.90],
+      cloudBright: [1.00, 0.99, 0.96],
+      cloudDark: [0.34, 0.44, 0.56],
+      tyndallColor: [1.02, 0.96, 0.84],
+      tyndallStrength: 0.62,
+      exposure: 0.88,
+      rainDensity: 0.0,
+      rainOpacity: 0.0,
+      wetness: 0.22,
+    },
+    mist: {
+      label: 'MIST',
+      dir: [-0.38, 0.46, 0.80],
+      color: [1.10, 1.08, 1.04],
+      hemiSky: [0.26, 0.34, 0.42],
+      hemiGround: [0.075, 0.085, 0.068],
+      fogColor: [0.58, 0.64, 0.68],
+      skyZenith: [0.20, 0.28, 0.36],
+      skyMid: [0.46, 0.52, 0.58],
+      skyHorizon: [0.74, 0.78, 0.80],
+      cloudBright: [0.92, 0.94, 0.95],
+      cloudDark: [0.26, 0.32, 0.38],
+      tyndallColor: [0.96, 0.95, 0.90],
+      tyndallStrength: 0.76,
+      exposure: 0.90,
+      rainDensity: 0.35,
+      rainOpacity: 0.45,
+      wetness: 0.62,
+    },
+  };
+
+  // === DEVIATION D1 (registered, not silent): the source table omits `wetness`
+  // for 5 tiers (overcast/storm_break/downpour/dusk/dawn). HPT applyWeather keeps
+  // whatever wetness the previous tier had; we make it explicit instead:
+  // wetness = clamp(rainDensity * 0.5, 0.15, 0.9) for tiers missing the field.
+  // Values below are computed once at load so the gate can assert determinism. ===
+  const FIELDS = ['dir', 'color', 'hemiSky', 'hemiGround', 'fogColor', 'skyZenith',
+    'skyMid', 'skyHorizon', 'cloudBright', 'cloudDark', 'tyndallColor',
+    'tyndallStrength', 'exposure', 'rainDensity', 'rainOpacity'];
+  W.filledWetness = {};
+  for (const k in PV.WEATHER_PRESETS) {
+    const p = PV.WEATHER_PRESETS[k];
+    if (p.wetness === undefined) {
+      const w = Math.min(0.9, Math.max(0.15, p.rainDensity * 0.5));
+      p.wetness = Math.round(w * 1000) / 1000;
+      W.filledWetness[k] = p.wetness;
+    }
+  }
+
+  W.keys = ['drizzle', 'overcast', 'storm_break', 'downpour', 'dusk', 'dawn', 'goldmist', 'clear', 'mist'];
+
+  W.preset = function (key) {
+    return PV.WEATHER_PRESETS[key] || PV.WEATHER_PRESETS.overcast;
+  };
+
+  // apply rules (HPT :254-256 spirit): unknown key -> overcast fallback, never crash
+  W.apply = function (key) {
+    if (!PV.WEATHER_PRESETS[key]) key = 'overcast';
+    W.key = key;
+    W.autoT = 0;
+    const R = PV.Renderer;
+    if (R && R.setWeather) R.setWeather(W.preset(key), key);
+    return key;
+  };
+
+  W.next = function (dir) {
+    let i = W.keys.indexOf(W.key);
+    if (i < 0) i = W.keys.indexOf('clear');
+    i = (i + (dir >= 0 ? 1 : -1) + W.keys.length) % W.keys.length;
+    return W.apply(W.keys[i]);
+  };
+
+  W.setAuto = function (b) { W.auto = !!b; W.autoT = 0; return W.auto; };
+
+  W.tick = function (dt) {
+    if (!W.auto) return;
+    W.autoT += dt;
+    if (W.autoT >= W.autoEvery) { W.autoT = 0; W.next(1); }
+  };
+
+  // gate helper: per-tier observable triple (sky/fog/wetness) for the
+  // "three elements change together" acceptance check
+  W.state = function () {
+    const R = PV.Renderer;
+    const p = W.preset(W.key);
+    return {
+      key: W.key,
+      auto: W.auto,
+      sky: R.skyZen ? R.skyZen.slice() : null,
+      fog: R.moodFog ? R.moodFog.slice() : null,
+      wet: R.wetV === undefined ? null : R.wetV,
+      rainV: R.rainV === undefined ? null : R.rainV,
+      exposure: p.exposure,
+      rainDensity: p.rainDensity,
+    };
+  };
+})();
+</script>
+<script>
+// === slice 41: path.js — 森林小路场景料体 ===
+// ① 样条土路（Catmull-Rom，公式同 HPT makeCurvedTube kit.tubeGeo :76-94）近穿远，
+//    路面 gravel 贴图族（宿主 texgen gravelAlbedo 族），路缘碎石实例，
+//    苔斑/水洼走宿主 FS 湿滑链（uWet × weather wetness，renderer FS :220-234）
+// ② 植被环带：路两侧乔木（pine/broadleaf/birch，卡片冠层 + tubeGeo 枝干，
+//    builder 复用 forest.js 导出 kit）+ 中层灌木 + 林下蕨 rosette / 野花花簇
+//    实例化（wind=0 安全范式，坑 #21-free，grass.js 逐字几何导出 _geo）
+// keep-out：拒绝采样循环头（scene-placement-audit 规范），路面 + follow 相机
+// 走廊数学化判定式（distToRoad），审计 dump 供 gate 断言。
+(function () {
+  'use strict';
+  const PV = window.PV;
+  const P = (PV.Path = {
+    roadY: 0.012,
+    halfW: 0.85,
+    len: 0,
+    flowerPts: [],
+    treePts: [],
+    shrubPts: [],
+  });
+
+  // road control points (x, z): near (+z) -> far (-z), winding (spec ①)
+  const CTRL = [
+    [1.2, 14.5], [-1.8, 9.5], [1.6, 4.0], [-1.4, -1.5],
+    [2.0, -7.0], [-1.0, -12.5], [1.2, -18.0], [-0.6, -24.0],
+  ];
+
+  // === Catmull-Rom evaluator: same formula as HPT makeCurvedTube
+  // (kit.tubeGeo :86-93, 4-pt Catmull-Rom with clamped ends) ===
+  function crEval(pts, t) {
+    const nPts = pts.length;
+    if (nPts === 2) {
+      return [pts[0][0] + (pts[1][0] - pts[0][0]) * t, pts[0][2] + (pts[1][2] - pts[0][2]) * t];
+    }
+    const segF = t * (nPts - 1);
+    const i0 = Math.min(nPts - 2, Math.floor(segF));
+    const lt = segF - i0;
+    const p0 = pts[Math.max(0, i0 - 1)], p1 = pts[i0];
+    const p2 = pts[Math.min(nPts - 1, i0 + 1)], p3 = pts[Math.min(nPts - 1, i0 + 2)];
+    const t2 = lt * lt, t3 = t2 * lt;
+    const cr = (a, b, c, d) => 0.5 * ((2 * b) + (-a + c) * lt + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+    return [cr(p0[0], p1[0], p2[0], p3[0]), cr(p0[1], p1[1], p2[1], p3[1])];
+  }
+
+  // arc-length LUT for constant-speed walking (spec ③)
+  const LUT_N = 600;
+  const lutS = new Float64Array(LUT_N + 1);
+  const lutP = [];
+  function buildLut() {
+    let acc = 0;
+    let prev = crEval(CTRL, 0);
+    lutP.push(prev); lutS[0] = 0;
+    for (let k = 1; k <= LUT_N; k++) {
+      const p = crEval(CTRL, k / LUT_N);
+      acc += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+      lutP.push(p); lutS[k] = acc;
+      prev = p;
+    }
+    P.len = acc;
+  }
+
+  P.posAt = function (s) {
+    if (s <= 0) return lutP[0].slice();
+    if (s >= P.len) return lutP[LUT_N].slice();
+    let lo = 0, hi = LUT_N;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (lutS[mid] < s) lo = mid + 1; else hi = mid; }
+    const i = Math.max(1, lo);
+    const t = (s - lutS[i - 1]) / ((lutS[i] - lutS[i - 1]) || 1);
+    return [lutP[i - 1][0] + (lutP[i][0] - lutP[i - 1][0]) * t, lutP[i - 1][1] + (lutP[i][1] - lutP[i - 1][1]) * t];
+  };
+
+  P.tangentAt = function (s) {
+    const e = 0.05;
+    const a = P.posAt(Math.max(0, s - e)), b = P.posAt(Math.min(P.len, s + e));
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const l = Math.hypot(dx, dz) || 1;
+    return [dx / l, dz / l];
+  };
+
+  // left normal (xz plane)
+  P.normalAt = function (s) {
+    const t = P.tangentAt(s);
+    return [-t[1], t[0]];
+  };
+
+  // keep-out math (scene-placement-audit): distance from (x,z) to road polyline
+  const AUD_N = 220;
+  let audPts = [];
+  P.distToRoad = function (x, z) {
+    let best = 1e9;
+    for (let i = 0; i < audPts.length; i++) {
+      const d = Math.hypot(x - audPts[i][0], z - audPts[i][1]);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  function bindAttr(gl, loc, size, arr) {
+    const b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  }
+
+  // road half-width wobble (dirt-road irregularity, deterministic)
+  function roadHalfW(s) {
+    return P.halfW * (1 + 0.10 * Math.sin(s * 0.9) + 0.05 * Math.sin(s * 2.7 + 1.3));
+  }
+
+  P.init = function (gl) {
+    buildLut();
+    audPts = [];
+    for (let i = 0; i <= AUD_N; i++) audPts.push(P.posAt((i / AUD_N) * P.len));
+    const kit = PV.Forest._kit; // slice 41: tree/card builders exported from forest.js
+    const rnd = PV.makeRand(4141);
+    const TRUNK = [0.36, 0.26, 0.16];
+    const BIRCH = [0.72, 0.72, 0.68];
+    const LEAFP = [
+      [0.20, 0.38, 0.18],
+      [0.15, 0.31, 0.14],
+      [0.27, 0.45, 0.20],
+      [0.33, 0.44, 0.15],
+      [0.52, 0.36, 0.13],
+    ];
+    const GA = kit.GA;
+
+    // --- ① road ribbon: sampled strip, world-xz gravel uv (FS vUvT), brown
+    // vertex color so the FS moss-patch gate (vC.g <= vC.r*0.9) fires on it ---
+    const SEG = 150;
+    const rp = [], rc = [], rn = [];
+    let prevL = null, prevR = null;
+    for (let k = 0; k <= SEG; k++) {
+      const s = (k / SEG) * P.len;
+      const c = P.posAt(s), n = P.normalAt(s);
+      const hw = roadHalfW(s);
+      const L = [c[0] + n[0] * hw, c[1] + n[1] * hw];
+      const R = [c[0] - n[0] * hw, c[1] - n[1] * hw];
+      if (prevL) {
+        // two tris per segment (no cull globally, winding free — verified)
+        const y = P.roadY;
+        rp.push(prevL[0], y, prevL[1], R[0], y, R[1], prevR[0], y, prevR[1]);
+        rp.push(prevL[0], y, prevL[1], L[0], y, L[1], R[0], y, R[1]);
+        const j = 0.88 + 0.24 * rnd();
+        const bc = [0.34 * j, 0.26 * j, 0.18 * j];
+        for (let v = 0; v < 6; v++) { rc.push(bc[0], bc[1], bc[2]); rn.push(0, 1, 0); }
+      }
+      prevL = L; prevR = R;
+    }
+    P.roadCount = rp.length / 3;
+    P.roadVao = gl.createVertexArray();
+    gl.bindVertexArray(P.roadVao);
+    bindAttr(gl, 0, 3, rp);
+    bindAttr(gl, 1, 3, rc);
+    bindAttr(gl, 2, 3, rn);
+    gl.bindVertexArray(null);
+
+    // --- buffers for trees/shrubs: trunks (bark VAO) + canopy cards (7-attr)
+    // + contact AO quads (7-attr) — same layouts as forest.js :708-800 ---
+    const T = { pos: [], nor: [], col: [] };
+    const C = { pos: [], nor: [], col: [], uv: [], off: [], ao: [], sway: [] };
+    const A = { pos: [], nor: [], col: [], uv: [], off: [], ao: [], sway: [] };
+    function pushAO(x, z, size) {
+      const q = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+      const uvs = [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]];
+      for (let k = 0; k < 6; k++) {
+        A.pos.push(x + q[k][0] * size, 0.02, z + q[k][1] * size);
+        A.nor.push(0, 1, 0);
+        A.col.push(0, 0, 0);
+        A.uv.push(uvs[k][0], uvs[k][1]);
+        A.off.push(0, 0);
+        A.ao.push(1);
+        A.sway.push(0);
+      }
+    }
+
+    // --- ② trees along the road, both sides, keep-out distToRoad > halfW+1.7
+    // pine tier loop + broadleaf lobe loop: structure copied from forest.js
+    // :258-317 (HPT buildPineVariant / pushClusterCards lineage) ---
+    function plantPine(x, z, s, seed, leaf) {
+      const trunkPts = [[0, -0.4, 0], [0.10, 1.3, 0.05], [-0.08, 2.6, -0.06], [0.04, 3.6, 0.03]];
+      kit.pushMesh(T, PV.m4.mul(PV.m4.trs(x, 0, z), PV.m4.trs(0, 0, 0, s, s, s)), TRUNK,
+        kit.expandTpl(kit.tubeGeo(trunkPts, 0.24, 0.08, 7, TRUNK)), rnd);
+      const tiers = 8;
+      for (let tr = 0; tr < tiers; tr++) {
+        const u = tr / (tiers - 1);
+        const ty = (1.1 + u * 2.2) * s;
+        const tj = 0.82 + kit.hsh(seed + tr * 17.3) * 0.36;
+        const tierRad = (Math.pow(1 - u, 1.08) * 0.85 + 0.1) * s * tj;
+        const nB = Math.max(4, Math.round(8 - u * 4));
+        for (let b = 0; b < nB; b++) {
+          const ang = (b / nB) * Math.PI * 2 + tr * GA + (kit.hsh(seed + tr * 41 + b * 7) - 0.5) * 0.42;
+          const ca = Math.cos(ang), sa = Math.sin(ang);
+          const bLen = tierRad * (0.78 + kit.hsh(seed + tr * 53 + b * 11) * 0.42);
+          const droop = (1 - u * 0.72) * (0.35 + kit.hsh(seed + tr * 19 + b * 5) * 0.25);
+          const steps = u > 0.75 ? 1 : 2;
+          for (let st = 0; st < steps; st++) {
+            const sf = steps === 1 ? 0.65 : (0.36 + (st / (steps - 1)) * 0.66);
+            const px = x + ca * bLen * sf;
+            const py = ty - droop * sf * sf + (kit.hsh(seed + tr * 71 + b * 13 + st) - 0.45) * 0.12;
+            const pz = z + sa * bLen * sf;
+            const cs = (0.30 + (1 - u) * 0.24) * s * (0.82 + kit.hsh(seed + tr * 31 + b * 17 + st) * 0.38);
+            const rot = (kit.hsh(seed + tr * 89 + b * 23 + st) - 0.5) * 1.15;
+            const q = Math.floor(kit.hsh(seed + tr * 61 + b * 29 + st * 5) * 4);
+            const nx = ca * 0.72, ny = 0.42 + u * 0.38 - (1 - sf) * 0.25, nz = sa * 0.72;
+            const ao = Math.max(0.28, Math.min(1, 0.34 + sf * 0.48 + u * 0.28));
+            kit.pushCard(C, px, py, pz, cs, rot, q, nx, ny, nz, ao, leaf, rnd);
+          }
+        }
+      }
+    }
+    function plantBroad(x, z, s, seed, leaf, barkCol) {
+      const trunkPts = [[0, -0.4, 0], [0.15, 1.2, 0.10], [0.05, 2.4, -0.08], [0.12, 3.2, 0.04]];
+      kit.pushMesh(T, PV.m4.mul(PV.m4.trs(x, 0, z), PV.m4.trs(0, 0, 0, s, s, s)), barkCol,
+        kit.expandTpl(kit.tubeGeo(trunkPts, 0.26, 0.10, 7, barkCol)), rnd);
+      const lobes = 5 + ((rnd() * 3) | 0);
+      const cl = [];
+      for (let l = 0; l < lobes; l++) {
+        const la = rnd() * Math.PI * 2;
+        const lr = (0.25 + rnd() * 0.55) * s;
+        cl.push([x + Math.sin(la) * lr, (1.35 + rnd() * 0.85) * s, z + Math.cos(la) * lr,
+          (0.45 + rnd() * 0.3) * s, (0.4 + rnd() * 0.25) * s, (0.45 + rnd() * 0.3) * s,
+          7 + ((rnd() * 3) | 0)]);
+      }
+      kit.clusterCards(C, cl, leaf, seed, 1.30 * s, rnd);
+    }
+    // rejection-sampling loop head per scene-placement-audit (tries cap + pool
+    // guard + success path advances counter — pit: missing i++ silently places 0)
+    let treeN = 0;
+    const TREE_MAX = 16;
+    for (let tries = 0; tries < 200 && treeN < TREE_MAX; tries++) {
+      const s = 2.5 + rnd() * (P.len - 5);
+      const side = (treeN % 2 === 0 ? 1 : -1) * (rnd() < 0.2 ? -1 : 1);
+      const lat = 3.0 + rnd() * 2.6;
+      const c = P.posAt(s), n = P.normalAt(s);
+      const x = c[0] + n[0] * side * lat, z = c[1] + n[1] * side * lat;
+      if (P.distToRoad(x, z) < P.halfW + 1.7) continue; // keep-out: road + follow cam corridor
+      let ok = true;
+      for (let i = 0; i < P.treePts.length; i++) {
+        if (Math.hypot(x - P.treePts[i][0], z - P.treePts[i][1]) < 2.6) { ok = false; break; }
+      }
+      if (!ok) continue;
+      const sc = 0.75 + rnd() * 0.40;
+      const seed = treeN * 29.7 + 3.1;
+      const r = rnd();
+      if (r < 0.45) plantPine(x, z, sc, seed, LEAFP[(rnd() * 4) | 0]);
+      else if (r < 0.63) plantBroad(x, z, sc, seed, [0.44, 0.52, 0.20], BIRCH); // birch: light yellow-green
+      else plantBroad(x, z, sc, seed, rnd() < 0.18 ? LEAFP[4] : LEAFP[(rnd() * 4) | 0], TRUNK); // rare autumn accent
+      P.treePts.push([x, z, sc]);
+      pushAO(x, z, sc * 1.7);
+      treeN++;
+    }
+    P.treeN = treeN;
+
+    // --- mid-layer shrubs (HPT shrub prototype lineage, forest.js :469-491):
+    // stem tubes + cluster-card lobes; keep-out halfW+1.0 ---
+    let shrubN = 0;
+    const SHRUB_MAX = 10;
+    for (let tries = 0; tries < 120 && shrubN < SHRUB_MAX; tries++) {
+      const s = 1.5 + rnd() * (P.len - 3);
+      const side = (shrubN % 2 === 0 ? -1 : 1) * (rnd() < 0.25 ? -1 : 1);
+      const lat = 1.9 + rnd() * 1.5;
+      const c = P.posAt(s), n = P.normalAt(s);
+      const x = c[0] + n[0] * side * lat, z = c[1] + n[1] * side * lat;
+      if (P.distToRoad(x, z) < P.halfW + 1.0) continue;
+      let ok = true;
+      for (let i = 0; i < P.treePts.length; i++) {
+        if (Math.hypot(x - P.treePts[i][0], z - P.treePts[i][1]) < 1.8) { ok = false; break; }
+      }
+      if (!ok) continue;
+      const sc = 0.7 + rnd() * 0.5;
+      const bark = [0.20, 0.14, 0.10];
+      const M = PV.m4.mul(PV.m4.trs(x, 0, z), PV.m4.trs(0, 0, 0, sc, sc, sc));
+      const stems = [
+        [[0, -0.25, 0], [0.18, 0.32, 0.10], [0.42, 0.72, 0.24]],
+        [[0, -0.25, 0], [-0.22, 0.28, -0.14], [-0.48, 0.66, -0.28]],
+        [[0, -0.25, 0], [0.06, 0.38, -0.22], [0.16, 0.78, -0.45]],
+      ];
+      for (const st of stems) {
+        kit.pushMesh(T, M, bark, kit.expandTpl(kit.tubeGeo(st, 0.055, 0.02, 5, bark)), rnd);
+      }
+      const cl = [
+        [0.00, 0.76, 0.00, 1.24, 0.76, 1.20, 26],
+        [0.68, 0.54, 0.34, 0.92, 0.58, 0.88, 18],
+        [-0.58, 0.50, -0.32, 0.88, 0.56, 0.86, 16],
+      ].map((cc) => [x + cc[0] * sc, cc[1] * sc, z + cc[2] * sc, cc[3] * sc, cc[4] * sc, cc[5] * sc, cc[6]]);
+      kit.clusterCards(C, cl, [0.22, 0.42, 0.18], 73.1 + shrubN, 0.86 * sc, rnd);
+      P.shrubPts.push([x, z, sc]);
+      pushAO(x, z, sc * 1.5);
+      shrubN++;
+    }
+    P.shrubN = shrubN;
+
+    // --- understory: fern rosettes + wildflower clusters, instanced wind=0
+    // (geo verbatim from grass.js via PV.Grass._geo; pit #20 attr re-point) ---
+    function instGround(geo, maxN) {
+      const m = PV.createInstancedMesh(gl, geo, maxN);
+      gl.bindVertexArray(m.vao);
+      bindAttr(gl, 1, 3, geo.colors); // scene layout re-point (pit #20)
+      bindAttr(gl, 2, 3, geo.normals);
+      gl.bindVertexArray(null);
+      return m;
+    }
+    const geoG = PV.Grass._geo;
+    P.fernMesh = instGround(geoG.fernGeo(), 48);
+    P.flwMesh = instGround(geoG.flowerClusterGeo(), 28);
+    P.fernN = 0; P.flwN = 0;
+    // rejection sampling: hugging the road verge, never ON the road
+    for (let tries = 0; tries < 200 && P.fernN < 40; tries++) {
+      const s = 0.8 + rnd() * (P.len - 1.6);
+      const side = rnd() < 0.5 ? 1 : -1;
+      const lat = P.halfW + 0.45 + rnd() * 1.8;
+      const c = P.posAt(s), n = P.normalAt(s);
+      const x = c[0] + n[0] * side * lat, z = c[1] + n[1] * side * lat;
+      if (P.distToRoad(x, z) < P.halfW + 0.30) continue;
+      const o = P.fernN * 4;
+      P.fernMesh.dataA[o] = x; P.fernMesh.dataA[o + 1] = 0; P.fernMesh.dataA[o + 2] = z;
+      P.fernMesh.dataA[o + 3] = 0.8 + rnd() * 0.7;
+      P.fernMesh.dataB[o] = rnd() * Math.PI * 2; P.fernMesh.dataB[o + 1] = 1;
+      P.fernMesh.dataB[o + 2] = 0; P.fernMesh.dataB[o + 3] = 0.85 + rnd() * 0.35;
+      P.fernN++;
+    }
+    for (let tries = 0; tries < 160 && P.flwN < 24; tries++) {
+      const s = 0.8 + rnd() * (P.len - 1.6);
+      const side = rnd() < 0.5 ? 1 : -1;
+      const lat = P.halfW + 0.40 + rnd() * 1.3;
+      const c = P.posAt(s), n = P.normalAt(s);
+      const x = c[0] + n[0] * side * lat, z = c[1] + n[1] * side * lat;
+      if (P.distToRoad(x, z) < P.halfW + 0.30) continue;
+      const o = P.flwN * 4;
+      P.flwMesh.dataA[o] = x; P.flwMesh.dataA[o + 1] = 0; P.flwMesh.dataA[o + 2] = z;
+      P.flwMesh.dataA[o + 3] = 0.9 + rnd() * 0.5;
+      P.flwMesh.dataB[o] = rnd() * Math.PI * 2; P.flwMesh.dataB[o + 1] = 1;
+      P.flwMesh.dataB[o + 2] = 0; P.flwMesh.dataB[o + 3] = 0.9 + rnd() * 0.2;
+      P.flwN++;
+      P.flowerPts.push([x, z]);
+    }
+    P.fernMesh.upload(P.fernN);
+    P.flwMesh.upload(P.flwN);
+
+    // --- road-edge scattered stones (spec ①: 路缘散碎石实例): ellipsoid pebble
+    // proto (same dims as forest.js pebbleGeo :493-510), instanced wind=0 ---
+    function pebbleGeo() {
+      const segU = 8, segV = 6, rawPos = [], idx = [];
+      for (let v = 0; v <= segV; v++) {
+        const phi = (v / segV) * Math.PI, sp = Math.sin(phi), cp = Math.cos(phi);
+        for (let u = 0; u <= segU; u++) {
+          const th = (u / segU) * Math.PI * 2;
+          rawPos.push(sp * Math.cos(th) * 0.22, cp * 0.10, sp * Math.sin(th) * 0.17);
+        }
+      }
+      const stride = segU + 1;
+      for (let v = 0; v < segV; v++) for (let u = 0; u < segU; u++) { const a = v * stride + u, b = a + stride; idx.push(a, a + 1, b, a + 1, b + 1, b); }
+      const nrm = [];
+      for (let i = 0; i < rawPos.length; i += 3) {
+        const l = Math.hypot(rawPos[i], rawPos[i + 1], rawPos[i + 2]) || 1;
+        nrm.push(rawPos[i] / l, rawPos[i + 1] / l, rawPos[i + 2] / l);
+      }
+      return kit.expandTpl({ positions: rawPos, normals: nrm, indices: idx });
+    }
+    const PEB = pebbleGeo();
+    const pebCol = new Array(PEB.count * 3).fill(0).map((_, i) => [0.34, 0.33, 0.30][i % 3]);
+    P.pebMesh = PV.createInstancedMesh(gl, { positions: PEB.pos, normals: PEB.nor, uvs: null, colors: pebCol }, 96);
+    gl.bindVertexArray(P.pebMesh.vao);
+    bindAttr(gl, 1, 3, pebCol); // pit #20 re-point
+    bindAttr(gl, 2, 3, PEB.nor);
+    gl.bindVertexArray(null);
+    let pebN = 0;
+    for (let i = 0; i < 76; i++) {
+      const s = rnd() * P.len;
+      const side = i % 2 === 0 ? 1 : -1;
+      const lat = P.halfW + 0.12 + rnd() * 0.45;
+      const c = P.posAt(s), n = P.normalAt(s);
+      const x = c[0] + n[0] * side * lat, z = c[1] + n[1] * side * lat;
+      const o = pebN * 4;
+      P.pebMesh.dataA[o] = x; P.pebMesh.dataA[o + 1] = 0.02; P.pebMesh.dataA[o + 2] = z;
+      P.pebMesh.dataA[o + 3] = 0.5 + rnd() * 0.9;
+      P.pebMesh.dataB[o] = rnd() * Math.PI * 2; P.pebMesh.dataB[o + 1] = 1.0;
+      P.pebMesh.dataB[o + 2] = 0; P.pebMesh.dataB[o + 3] = 0.85 + rnd() * 0.3;
+      pebN++;
+    }
+    P.pebMesh.upload(pebN);
+    P.pebN = pebN;
+
+    // --- far tree wall (horizon depth, forest.js :688-700 lineage): dark cones
+    // on a 40-72m ring; keeps the path scene's horizon from going empty ---
+    const FW = { pos: [], nor: [], col: [] };
+    const FAR = [0.13, 0.20, 0.16];
+    const ftrunk = PV.Mesh.getCyl(0.12, 0.20, 1.2, 7);
+    const fcone1 = PV.Mesh.getCyl(0.02, 0.85, 0.95, 6);
+    const fcone2 = PV.Mesh.getCyl(0.02, 0.65, 0.85, 6);
+    for (let w = 0; w < 130; w++) {
+      const ang = rnd() * Math.PI * 2;
+      const rad = 40 + rnd() * 32;
+      const x = Math.sin(ang) * rad, z = Math.cos(ang) * rad;
+      const s = 1.6 + rnd() * 2.6;
+      kit.pushMesh(FW, PV.m4.trs(x, 0.5 * s, z, s, s, s), FAR, ftrunk, rnd);
+      kit.pushMesh(FW, PV.m4.trs(x, 1.45 * s, z, s, s, s), FAR, fcone1, rnd);
+      kit.pushMesh(FW, PV.m4.trs(x, 2.10 * s, z, s, s, s), FAR, fcone2, rnd);
+    }
+    P.farCount = FW.pos.length / 3;
+    P.farVao = gl.createVertexArray();
+    gl.bindVertexArray(P.farVao);
+    bindAttr(gl, 0, 3, FW.pos);
+    bindAttr(gl, 1, 3, FW.col);
+    bindAttr(gl, 2, 3, FW.nor);
+    gl.bindVertexArray(null);
+
+    // --- VAO assembly: trunks / cards / AO ---
+    P.trunkCount = T.pos.length / 3;
+    P.trunkVao = gl.createVertexArray();
+    gl.bindVertexArray(P.trunkVao);
+    bindAttr(gl, 0, 3, T.pos);
+    bindAttr(gl, 1, 3, T.col);
+    bindAttr(gl, 2, 3, T.nor);
+    gl.bindVertexArray(null);
+    P.cardCount = C.pos.length / 3;
+    P.cardVao = gl.createVertexArray();
+    gl.bindVertexArray(P.cardVao);
+    bindAttr(gl, 0, 3, C.pos);
+    bindAttr(gl, 1, 3, C.col);
+    bindAttr(gl, 2, 3, C.nor);
+    bindAttr(gl, 3, 1, C.sway);
+    bindAttr(gl, 4, 2, C.uv);
+    bindAttr(gl, 5, 2, C.off);
+    bindAttr(gl, 6, 1, C.ao);
+    gl.bindVertexArray(null);
+    P.aoCount = A.pos.length / 3;
+    P.aoVao = gl.createVertexArray();
+    gl.bindVertexArray(P.aoVao);
+    bindAttr(gl, 0, 3, A.pos);
+    bindAttr(gl, 1, 3, A.col);
+    bindAttr(gl, 2, 3, A.nor);
+    bindAttr(gl, 3, 1, A.sway);
+    bindAttr(gl, 4, 2, A.uv);
+    bindAttr(gl, 5, 2, A.off);
+    bindAttr(gl, 6, 1, A.ao);
+    gl.bindVertexArray(null);
+  };
+
+  P.draw = function (R) {
+    // 1) road: gravel texture family + warm dirt tint; FS moss-patch gate fires
+    // on the brown vertex color; puddle/fresnel/SSR chain rides uWet (weather)
+    R.setModel(PV.m4.ident());
+    R.setColor(0.62, 0.50, 0.38);
+    R.useTex('gravel', 2.2, 1.1);
+    R.bind(P.roadVao);
+    R.draw(P.roadCount);
+    R.useTex(0);
+    // 2) road-edge stones (instanced, wind=0)
+    if (P.pebN) R.drawInstanced(P.pebMesh, P.pebN, false);
+    // 3) far tree wall
+    R.setColor(1, 1, 1);
+    R.bind(P.farVao);
+    R.draw(P.farCount);
+    // 4) trunks (bark family, world-height grain)
+    if (P.trunkCount) {
+      R.useTexBark('bark');
+      R.bind(P.trunkVao);
+      R.draw(P.trunkCount);
+      R.useTex(0);
+    }
+    // 5) canopy + shrub cards (leaf atlas alpha-cut, camera-billboard)
+    if (P.cardCount && !P.noCanopy) {
+      R.useTexCards('leafatlas');
+      R.setColor(1, 1, 1);
+      R.bind(P.cardVao);
+      R.draw(P.cardCount);
+      R.useTex(0);
+    }
+    // 6) contact AO under trees/shrubs (kept off the road by keep-out margins)
+    if (P.aoCount) {
+      R.useTexAO('ao');
+      R.beginBlend();
+      R.setAlpha(0.8);
+      R.setColor(0, 0, 0);
+      R.setModel(PV.m4.ident());
+      R.bind(P.aoVao);
+      R.draw(P.aoCount);
+      R.endBlend();
+      R.setAlpha(1);
+      R.useTex(0);
+    }
+    // 7) understory ferns + wildflowers (instanced wind=0, pit #21-free path)
+    if (P.fernN) R.drawInstanced(P.fernMesh, P.fernN, false);
+    if (P.flwN) R.drawInstanced(P.flwMesh, P.flwN, false);
+  };
+
+  // gate audit: keep-out violations must be 0; instance counts == placed counts
+  P.audit = function () {
+    const vio = [];
+    let minTree = 1e9, minShrub = 1e9, minFern = 1e9, minFlw = 1e9;
+    for (const t of P.treePts) { const d = P.distToRoad(t[0], t[1]); if (d < minTree) minTree = d; if (d < P.halfW + 1.7 - 1e-6) vio.push(['tree', t[0], t[1], d]); }
+    for (const t of P.shrubPts) { const d = P.distToRoad(t[0], t[1]); if (d < minShrub) minShrub = d; if (d < P.halfW + 1.0 - 1e-6) vio.push(['shrub', t[0], t[1], d]); }
+    for (let i = 0; i < P.fernN; i++) {
+      const d = P.distToRoad(P.fernMesh.dataA[i * 4], P.fernMesh.dataA[i * 4 + 2]);
+      if (d < minFern) minFern = d;
+      if (d < P.halfW + 0.30 - 1e-6) vio.push(['fern', d]);
+    }
+    for (let i = 0; i < P.flwN; i++) {
+      const d = P.distToRoad(P.flwMesh.dataA[i * 4], P.flwMesh.dataA[i * 4 + 2]);
+      if (d < minFlw) minFlw = d;
+      if (d < P.halfW + 0.30 - 1e-6) vio.push(['flw', d]);
+    }
+    return {
+      violations: vio,
+      counts: { trees: P.treeN, shrubs: P.shrubN, ferns: P.fernN, flowers: P.flwN, pebbles: P.pebN },
+      minDist: { tree: +minTree.toFixed(3), shrub: +minShrub.toFixed(3), fern: +minFern.toFixed(3), flw: +minFlw.toFixed(3) },
+      roadLen: +P.len.toFixed(2),
+    };
+  };
+
+  P.info = function () {
+    return {
+      len: +P.len.toFixed(2),
+      roadLen: +P.len.toFixed(2),
+      halfW: P.halfW,
+      roadY: P.roadY,
+      counts: { trees: P.treeN, shrubs: P.shrubN, ferns: P.fernN, flowers: P.flwN, pebbles: P.pebN, cards: P.cardCount, trunks: P.trunkCount },
+      audit: P.audit(),
+    };
+  };
+})();
+</script>
+<script>
+// === slice 41: char.js — 笑笑（程序化 low-poly 小孩，spec ③）===
+// 分段绑定：头/躯干/双臂/双腿各自独立 model matrix（joint = pivot），
+// 几何全部用宿主 mesh.js 模板（box 居中 / limb 顶 pivot），零外部资产。
+// 行走循环 = 足置式（foot planting）： stance 期脚底世界坐标钉在路面上
+// （锚点 = 路样条采样点 + 侧向偏移），swing 期锚点间 smoothstep 插值 + 抬脚，
+// body bob = |sin(2π·phase)|；摆臂与同侧腿反相。
+// 这保证验收门"脚不打滑"：stance 脚底世界坐标逐帧恒定（探针断言），
+// 锚点推进量 = 步幅 × dir，与路切线同步（tangentAt 同源）。
+// idle：随机停步，头/躯干转向最近野花（lookAt），呼吸 bob，到时续走。
+(function () {
+  'use strict';
+  const PV = window.PV;
+  const K = (PV.Char = {
+    s: 3.0,
+    dir: 1,
+    speed: 1.05,   // m/s along the road spline
+    stride: 0.52,  // m per full cycle (2 steps)
+    idleT: 0,
+    walkT: 0,
+    nextIdle: 8,
+    amp: 0,        // walk amplitude 0(idle)..1(walk), smoothed
+    headYaw: 0,
+    lookAt: null,
+    pos: [0, 0, 0],
+    tan: [0, 1],
+    yaw: 0,
+    parts: {},
+    legs: [],
+  });
+  K.rnd = PV.makeRand(4104);
+
+  const HIP_H = 0.42;
+  const COL = {
+    skin: [0.87, 0.66, 0.50],
+    hair: [0.16, 0.11, 0.09],
+    shirt: [0.85, 0.36, 0.28],
+    pants: [0.24, 0.30, 0.52],
+    shoes: [0.30, 0.20, 0.14],
+  };
+
+  function applyM4(m, p) {
+    return [
+      m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+      m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+      m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+    ];
+  }
+
+  // stance anchor: road point ahead of the body by sOff (arc length), laterally
+  // offset to the leg side — the fixed world point the foot is nailed to.
+  // Lateral uses the character RIGHT vector (fz, -fx) so the foot lands on the
+  // same side as its hip (hip = pos + right*side*0.075); the road normal flips
+  // with walk direction and would put feet on the wrong side (gap = 2*0.075).
+  function plantAt(sOff, side) {
+    const P = PV.Path;
+    const s = Math.max(0.5, Math.min(P.len - 0.5, K.s + sOff));
+    const c = P.posAt(s);
+    const t = P.tangentAt(s);
+    const fx = t[0] * K.dir, fz = t[1] * K.dir;
+    return [c[0] + fz * side * 0.075, c[1] - fx * side * 0.075];
+  }
+
+  K.init = function (gl) {
+    K.BOX = PV.Mesh.getBox();
+    K.LIMB = PV.Mesh.getLimb();
+    K.QUAD = PV.Mesh.getQuad();
+    const P = PV.Path;
+    const cp0 = P.posAt(K.s);
+    K.pos = [cp0[0], P.roadY, cp0[1]]; // 3D pose point: road surface under 笑笑
+    K.legs = [
+      { side: -1, stance: true, anchor: plantAt(0.13, -1), swFrom: [0, 0], swTo: [0, 0], foot: [0, P.roadY, 0] },
+      { side: 1, stance: true, anchor: plantAt(-0.13, 1), swFrom: [0, 0], swTo: [0, 0], foot: [0, P.roadY, 0] },
+    ];
+    for (const leg of K.legs) { leg.foot[0] = leg.anchor[0]; leg.foot[2] = leg.anchor[1]; }
+    K.update(0.016);
+  };
+
+  // --- leg phase + foot planting (the no-slip core) ---
+  function updateLegs(p) {
+    for (let i = 0; i < 2; i++) {
+      const leg = K.legs[i];
+      const lp = (p + (i === 0 ? 0 : 0.5)) % 1;
+      const stance = lp < 0.5;
+      if (stance !== leg.stance && K.idleT <= 0) {
+        leg.stance = stance;
+        if (stance) {
+          leg.anchor = plantAt(K.stride * 0.25, leg.side);
+        } else {
+          leg.swFrom = leg.anchor;
+          leg.swTo = plantAt(K.stride * 0.75, leg.side);
+        }
+      }
+      if (leg.stance) {
+        leg.foot[0] = leg.anchor[0];
+        leg.foot[1] = PV.Path.roadY;
+        leg.foot[2] = leg.anchor[1];
+      } else {
+        const u = (lp - 0.5) / 0.5;
+        const e = u * u * (3 - 2 * u);
+        leg.foot[0] = leg.swFrom[0] + (leg.swTo[0] - leg.swFrom[0]) * e;
+        leg.foot[2] = leg.swFrom[1] + (leg.swTo[1] - leg.swFrom[1]) * e;
+        leg.foot[1] = PV.Path.roadY + 0.10 * Math.sin(Math.PI * u);
+      }
+    }
+  }
+
+  K.update = function (dt) {
+    const P = PV.Path;
+    // idle state machine (deterministic rng, no Math.random)
+    if (K.idleT > 0) {
+      K.idleT -= dt;
+      if (K.idleT <= 0) { K.lookAt = null; K.nextIdle = 7 + K.rnd() * 6; K.walkT = 0; }
+    } else {
+      K.walkT += dt;
+      if (K.walkT >= K.nextIdle) {
+        // stop to look at the nearest wildflower within reach
+        let best = null, bd = 3.5;
+        for (let i = 0; i < P.flowerPts.length; i++) {
+          const f = P.flowerPts[i];
+          const d = Math.hypot(f[0] - K.pos[0], f[1] - K.pos[2]);
+          if (d < bd) { bd = d; best = f; }
+        }
+        if (best) {
+          K.idleT = 2.6 + K.rnd() * 1.6;
+          K.lookAt = best;
+          // snap both feet to planted stance (no mid-air swing frozen)
+          for (const leg of K.legs) {
+            leg.stance = true;
+            leg.anchor = [leg.foot[0], leg.foot[2]];
+            leg.foot[1] = P.roadY;
+          }
+        } else {
+          K.walkT = 0;
+          K.nextIdle = 4 + K.rnd() * 4;
+        }
+      }
+    }
+    const walking = K.idleT <= 0;
+    // advance along the road spline; reverse at the ends
+    if (walking) {
+      K.s += K.dir * K.speed * dt;
+      if (K.s > P.len - 2.0) { K.s = P.len - 2.0; K.dir = -1; }
+      if (K.s < 2.0) { K.s = 2.0; K.dir = 1; }
+    }
+    const cp = P.posAt(K.s);
+    K.pos = [cp[0], P.roadY, cp[1]];
+    K.tan = P.tangentAt(K.s);
+    const fx = K.tan[0] * K.dir, fz = K.tan[1] * K.dir; // facing = tangent * dir
+    K.yaw = Math.atan2(fx, fz);
+    K.amp += ((walking ? 1 : 0) - K.amp) * Math.min(1, dt * 6);
+
+    // head turn toward the flower being admired
+    let targetHeadYaw = 0;
+    if (K.lookAt) {
+      const dx = K.lookAt[0] - K.pos[0], dz = K.lookAt[1] - K.pos[2];
+      const fwd = dx * fx + dz * fz;
+      const rgt = dx * fz - dz * fx; // local +x = (cos yaw, 0, -sin yaw) = (fz,0,-fx)
+      targetHeadYaw = Math.max(-1.15, Math.min(1.15, Math.atan2(rgt, fwd)));
+    }
+    K.headYaw += (targetHeadYaw - K.headYaw) * Math.min(1, dt * 5);
+
+    // legs
+    const p = ((K.s / K.stride) % 1 + 1) % 1;
+    updateLegs(p);
+
+    // --- pose assembly: part matrices (also cached for the gate probe) ---
+    const bob = 0.02 * Math.abs(Math.sin(2 * Math.PI * p)) * K.amp
+      + 0.006 * Math.sin(performance.now() * 0.0022) * (1 - K.amp);
+    const pelvisY = HIP_H + bob;
+    const rx = fz, rz = -fx; // right vector (local +x world dir)
+    const M = PV.m4;
+    const parts = K.parts;
+
+    for (let i = 0; i < 2; i++) {
+      const leg = K.legs[i];
+      const side = leg.side;
+      const hip = [K.pos[0] + rx * side * 0.075, pelvisY, K.pos[2] + rz * side * 0.075];
+      const dx = leg.foot[0] - hip[0], dy = leg.foot[1] - hip[1], dz = leg.foot[2] - hip[2];
+      const fwd = dx * fx + dz * fz;
+      const drop = -dy;
+      // rotX(+a) sends the limb bottom to local -z; we need +fwd => a = atan2(-fwd, drop)
+      const pitch = Math.atan2(-fwd, Math.max(0.05, drop));
+      const len = Math.max(0.12, Math.hypot(fwd, drop));
+      const mLeg = M.mul(M.trs(hip[0], hip[1], hip[2]),
+        M.mul(M.rotY(K.yaw),
+          M.mul(M.rotX(pitch), M.trs(0, 0, 0, 0.085, len, 0.085))));
+      if (side < 0) parts.legL = mLeg; else parts.legR = mLeg;
+      // foot slab stays flat on the ground plane
+      parts['foot' + (side < 0 ? 'L' : 'R')] = M.mul(M.trs(leg.foot[0] + fx * 0.03, leg.foot[1] + 0.03, leg.foot[2] + fz * 0.03),
+        M.mul(M.rotY(K.yaw), M.trs(0, 0, 0, 0.09, 0.06, 0.17)));
+      // arm: opposite phase to same-side leg, swing about the shoulder
+      const sh = [K.pos[0] + rx * side * 0.155, pelvisY + 0.31, K.pos[2] + rz * side * 0.155];
+      const swing = Math.sin(2 * Math.PI * p + (side < 0 ? 0 : Math.PI) + Math.PI / 2) * 0.55 * K.amp;
+      parts['arm' + (side < 0 ? 'L' : 'R')] = M.mul(M.trs(sh[0], sh[1], sh[2]),
+        M.mul(M.rotY(K.yaw),
+          M.mul(M.rotX(swing), M.trs(0, 0, 0, 0.055, 0.26, 0.055))));
+    }
+    // torso: slight forward lean while walking
+    const lean = 0.10 * K.amp;
+    parts.torso = M.mul(M.trs(K.pos[0], pelvisY + 0.19, K.pos[2]),
+      M.mul(M.rotY(K.yaw), M.mul(M.rotX(lean), M.trs(0, 0, 0, 0.24, 0.34, 0.15))));
+    // head + hair (nod down while admiring a flower)
+    const headPitch = 0.06 + (K.lookAt ? 0.30 : 0);
+    const hy = pelvisY + 0.47;
+    parts.head = M.mul(M.trs(K.pos[0], hy, K.pos[2]),
+      M.mul(M.rotY(K.yaw + K.headYaw), M.mul(M.rotX(headPitch), M.trs(0, 0, 0, 0.19, 0.20, 0.185))));
+    parts.hairCap = M.mul(M.trs(K.pos[0] + fx * 0.005, hy + 0.055, K.pos[2] + fz * 0.005),
+      M.mul(M.rotY(K.yaw + K.headYaw), M.trs(0, 0, 0, 0.205, 0.11, 0.20)));
+    parts.hairBack = M.mul(M.trs(K.pos[0] - fx * 0.055, hy - 0.03, K.pos[2] - fz * 0.055),
+      M.mul(M.rotY(K.yaw + K.headYaw), M.trs(0, 0, 0, 0.15, 0.15, 0.09)));
+    parts.ponytail = M.mul(M.trs(K.pos[0] - fx * 0.115, hy - 0.02, K.pos[2] - fz * 0.115),
+      M.mul(M.rotY(K.yaw + K.headYaw), M.trs(0, 0, 0, 0.06, 0.15, 0.06)));
+    K.pelvisY = pelvisY;
+  };
+
+  function part(R, tpl, color, m) {
+    R.setColor(color[0], color[1], color[2]);
+    R.setModel(m);
+    R.bind(tpl.vao);
+    R.draw(tpl.count);
+  }
+
+  K.draw = function (R) {
+    const m = K.parts;
+    part(R, K.LIMB, COL.pants, m.legL);
+    part(R, K.LIMB, COL.pants, m.legR);
+    part(R, K.BOX, COL.shoes, m.footL);
+    part(R, K.BOX, COL.shoes, m.footR);
+    part(R, K.BOX, COL.shirt, m.torso);
+    part(R, K.LIMB, COL.shirt, m.armL);
+    part(R, K.LIMB, COL.shirt, m.armR);
+    part(R, K.BOX, COL.skin, m.head);
+    part(R, K.BOX, COL.hair, m.hairCap);
+    part(R, K.BOX, COL.hair, m.hairBack);
+    part(R, K.BOX, COL.hair, m.ponytail);
+  };
+
+  // gate probe: stance feet must be world-static; limb bottoms must reach feet
+  K.probe = function () {
+    const m = K.parts;
+    return {
+      s: +K.s.toFixed(4),
+      dir: K.dir,
+      idle: K.idleT > 0,
+      amp: +K.amp.toFixed(3),
+      pos: K.pos.slice(),
+      tan: K.tan.slice(),
+      yaw: +K.yaw.toFixed(4),
+      headYaw: +K.headYaw.toFixed(4),
+      footL: K.legs[0].foot.slice(),
+      footR: K.legs[1].foot.slice(),
+      stanceL: K.legs[0].stance,
+      stanceR: K.legs[1].stance,
+      legLBottom: applyM4(m.legL, [0, -1, 0]),
+      legRBottom: applyM4(m.legR, [0, -1, 0]),
+    };
+  };
+
+  K.state = function () {
+    return {
+      s: +K.s.toFixed(3),
+      dir: K.dir,
+      speed: K.speed,
+      idle: K.idleT > 0,
+      pos: K.pos.slice(),
+      tan: K.tan.slice(),
+      yaw: +K.yaw.toFixed(3),
+    };
+  };
+
+  // test hook: force an idle stop at the nearest flower
+  K.forceIdle = function () {
+    const P = PV.Path;
+    let best = null, bd = 1e9;
+    for (let i = 0; i < P.flowerPts.length; i++) {
+      const f = P.flowerPts[i];
+      const d = Math.hypot(f[0] - K.pos[0], f[1] - K.pos[2]);
+      if (d < bd) { bd = d; best = f; }
+    }
+    if (!best) return false;
+    K.idleT = 3.0;
+    K.lookAt = best;
+    for (const leg of K.legs) {
+      leg.stance = true;
+      leg.anchor = [leg.foot[0], leg.foot[2]];
+      leg.foot[1] = P.roadY;
+    }
+    return true;
+  };
+
+  K.reset = function () {
+    K.s = 3.0; K.dir = 1; K.idleT = 0; K.walkT = 0; K.nextIdle = 8;
+    K.amp = 0; K.headYaw = 0; K.lookAt = null;
+    K.init(PV.Renderer.gl);
+  };
+})();
+</script>
+<script>
 (function () {
   'use strict';
   const PV = window.PV;
@@ -4258,6 +5474,9 @@
   PV.Sky.init(PV.Renderer.gl);
   PV.Forest.init(PV.Renderer.gl);
   PV.Grass.init(PV.Renderer.gl);
+  // === slice 41: 森林小路场景料体（路/植被/笑笑）— Path 先于 Char（Char 读路样条）
+  PV.Path.init(PV.Renderer.gl);
+  PV.Char.init(PV.Renderer.gl);
   PV.House.init();
   PV.Plants.init(PV.Renderer.gl);
   PV.Zombies.init(PV.Renderer.gl);
@@ -4272,6 +5491,10 @@
   let birdT = 4;
   let dropT = 0.3;
   let curCam = 'iso';
+  // === slice 41: path-scene camera mode: follow (default) / iso / tactical
+  let camMode = 'follow';
+  const DOFC_P = { follow: 0.45, iso: 0.2, tactical: 0.15 };
+  const seedbar = document.getElementById('seedbar');
   // DOF strength per camera preset (close-up = cinematic blur)
   const DOFC = { iso: 0.15, tactical: 0.3, low: 0.05, close: 0.9 };
   const cds = [0, 0, 0, 0, 0];
@@ -4289,6 +5512,16 @@
   let paused = false;
 
   function refreshHud() {
+    if (PV.SCENE === 'path') {
+      const pr = PV.Weather.preset(PV.Weather.key);
+      const cs = PV.Char.state();
+      hud.textContent = '🌲 森林小路 | ☁ ' + pr.label + (PV.Weather.auto ? ' 自动循环' : '') +
+        ' | 🎥 ' + camMode +
+        ' | 笑笑 ' + (cs.idle ? '看花中' : '沿路走') +
+        '  |  V 场景 C 机位 T 自动天气 ,/. 换档 F 滤镜 Q 画质';
+      overlay.style.display = 'none';
+      return;
+    }
     hud.textContent = '☀ ' + Math.floor(PV.Econ.sun) +
       '  |  🚜 ' + PV.House.parkCount() +
       '  |  wave ' + PV.Waves.n + '/' + PV.Waves.cfg.count + ' ' + PV.Waves.level +
@@ -4375,7 +5608,8 @@
     if (e.buttons & 1) {
       const dx = e.clientX - lastX, dy = e.clientY - lastY;
       if (Math.abs(e.clientX - downX) + Math.abs(e.clientY - downY) > 4) dragging = true;
-      if (dragging) {
+      // follow cam owns yaw (笑笑 tangent); drag-rotation off in that mode
+      if (dragging && !PV.Cam.follow) {
         PV.Cam.yaw -= dx * 0.005;
         PV.Cam.pitch = Math.min(1.45, Math.max(0.12, PV.Cam.pitch + dy * 0.005));
         PV.Cam.goal.yaw = PV.Cam.yaw;
@@ -4385,7 +5619,7 @@
     lastX = e.clientX; lastY = e.clientY;
     PV.Cam.update();
     const n = ndc(e);
-    hover = PV.Cam.pickCell(n[0], n[1], PV.Renderer.w / PV.Renderer.h);
+    hover = PV.SCENE === 'path' ? null : PV.Cam.pickCell(n[0], n[1], PV.Renderer.w / PV.Renderer.h);
   });
   canvas.addEventListener('pointerdown', function (e) {
     PV.Audio.init();
@@ -4396,6 +5630,7 @@
   });
   canvas.addEventListener('pointerup', function (e) {
     if (dragging) { dragging = false; return; }
+    if (PV.SCENE === 'path') { dragging = false; return; } // no planting/orbs in 小路 scene
     if (PV.Waves.state === 'won' || PV.Waves.state === 'lost') { resetAll(); return; }
     const n = ndc(e);
     const oi = pickOrb(n);
@@ -4450,6 +5685,19 @@
     else if (e.key === 'w' || e.key === 'W') rain = !rain;
     else if (e.key === 'x' || e.key === 'X') shovel = !shovel;
     else if (e.key === 'f' || e.key === 'F') PV.FILTER = ((PV.FILTER || 0) + 1) % 6;
+    // === slice 41 keys: V scene, C path-camera cycle, T weather auto-cycle,
+    // ,/. weather tier step (path scene only; F/Q stay global) ===
+    else if (e.key === 'v' || e.key === 'V') setScene(PV.SCENE === 'path' ? 'game' : 'path');
+    else if (e.key === 'c' || e.key === 'C') {
+      if (PV.SCENE === 'path') {
+        const order = ['follow', 'iso', 'tactical'];
+        camMode = order[(order.indexOf(camMode) + 1) % 3];
+        if (camMode !== 'follow') PV.Cam.applyPreset(camMode, false);
+      }
+    }
+    else if (e.key === 't' || e.key === 'T') { if (PV.SCENE === 'path') PV.Weather.setAuto(!PV.Weather.auto); }
+    else if (e.key === ',' || e.key === '<') { if (PV.SCENE === 'path') PV.Weather.next(-1); }
+    else if (e.key === '.' || e.key === '>') { if (PV.SCENE === 'path') PV.Weather.next(1); }
     else if (e.key === 'q' || e.key === 'Q') {
       // manual quality step (low/med/high) + persist; resets auto ladder
       const order = ['low', 'med', 'high'];
@@ -4462,16 +5710,109 @@
   });
   canvas.addEventListener('wheel', function (e) {
     e.preventDefault();
-    PV.Cam.dist = Math.min(20, Math.max(4, PV.Cam.dist * (1 + e.deltaY * 0.001)));
+    const dmin = PV.SCENE === 'path' ? 3 : 4;
+    PV.Cam.dist = Math.min(20, Math.max(dmin, PV.Cam.dist * (1 + e.deltaY * 0.001)));
     PV.Cam.goal.dist = PV.Cam.dist;
     PV.Cam.update();
   }, { passive: false });
   window.addEventListener('resize', function () { PV.Renderer.resize(); });
 
+  // === slice 41: scene switch — 'game' (森林草坪塔防) <-> 'path' (森林小路)
+  function setScene(k) {
+    if (k !== 'game' && k !== 'path') return false;
+    if (k === PV.SCENE) return true;
+    PV.SCENE = k;
+    if (k === 'path') {
+      menu.style.display = 'none';
+      menuOpen = false;
+      seedbar.style.display = 'none';
+      overlay.style.display = 'none';
+      camMode = 'follow';
+      PV.Cam.follow = true;
+      PV.Char.reset();
+      // re-push weather state so the renderer rig matches the table
+      PV.Weather.apply(PV.Weather.key);
+    } else {
+      seedbar.style.display = '';
+      PV.Cam.follow = false;
+      camMode = 'follow';
+      PV.Renderer.clearWeather();
+      PV.Renderer.setMood(PV.MOOD);
+      curCam = 'iso';
+      PV.Cam.applyPreset('iso', true);
+    }
+    refreshHud();
+    return true;
+  }
+
+  // === slice 41: 森林小路 frame — 路场景 + 笑笑 + 天气驱动（游戏元素全不画）
+  function drawPathFrame(t, dt) {
+    const sim = !menuOpen && !paused;
+    PV.Weather.tick(dt);
+    if (sim) PV.Char.update(dt);
+    const cs = PV.Char.state();
+    // camera: follow 笑笑 by default; iso/tactical free modes also track her
+    PV.Cam.goal.target = [cs.pos[0], cs.pos[1] + 0.72, cs.pos[2]];
+    if (camMode === 'follow') {
+      const fx = cs.tan[0] * cs.dir, fz = cs.tan[1] * cs.dir;
+      const gy = Math.atan2(-fx, -fz); // eye sits behind her along -facing
+      let dy = gy - PV.Cam.yaw;
+      dy = ((dy + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+      PV.Cam.goal.yaw = PV.Cam.yaw + dy;
+      PV.Cam.goal.pitch = 0.30;
+      PV.Cam.goal.dist = 4.6;
+    }
+    PV.Cam.tick(dt);
+    PV.Renderer.resize();
+    const aspect = PV.Renderer.w / PV.Renderer.h;
+    const proj = PV.m4.persp(PV.Cam.fov, aspect, 0.1, 100);
+    const gl = PV.Renderer.gl;
+    PV.Renderer.frame(proj, PV.Cam.view);
+    PV.Renderer.drawSky();
+    PV.Sky.draw(PV.Renderer);
+    // opaque pass: forest floor (unlit moss, same as game) + road scene + 笑笑
+    PV.Renderer.setModel(PV.m4.ident());
+    PV.Renderer.setUnlit(1);
+    PV.Renderer.setColor(0.21, 0.28, 0.16);
+    PV.Renderer.useTex('moss', 0.35, 1.5);
+    PV.Arena.drawGround(gl);
+    PV.Renderer.setUnlit(0);
+    PV.Renderer.setColor(1, 1, 1);
+    PV.Path.draw(PV.Renderer);
+    PV.Char.draw(PV.Renderer);
+    // weather-driven rain (density -> streak subset; opacity -> post streaks)
+    const pr = PV.Weather.preset(PV.Weather.key);
+    const wet = pr.rainDensity > 0.05;
+    if (wet) PV.Rain3D.draw(PV.Renderer, Math.min(1, Math.max(0.15, pr.rainDensity / 2)));
+    if (wet !== rainSnd) { rainSnd = wet; PV.Audio.rainBed(wet); }
+    // contact shadow for 笑笑: radial AO blob (same convention as tree AO
+    // quads) — the mul-blend dapple quad read as a hard black rectangle over
+    // the dark road, the radial mask softens it (slice 41 visual fix)
+    if (!PV.__noShadows) {
+      const R = PV.Renderer;
+      R.useTexAO('ao');
+      R.beginBlend();
+      R.setAlpha(0.55);
+      R.setColor(0, 0, 0);
+      R.setModel(PV.m4.mul(PV.m4.trs(PV.Char.pos[0], PV.Path.roadY + 0.015, PV.Char.pos[2], 0.75, 1, 0.55), PV.m4.rotY(PV.Char.yaw)));
+      R.bind(PV.Char.QUAD.vao);
+      R.draw(PV.Char.QUAD.count);
+      R.endBlend();
+      R.setAlpha(1);
+      R.useTex(0);
+    }
+    const ce = PV.Cam.eye, ct = PV.Cam.target;
+    const fd = Math.hypot(ce[0] - ct[0], ce[1] - ct[1], ce[2] - ct[2]);
+    PV.Renderer.setDof(fd, DOFC_P[camMode] !== undefined ? DOFC_P[camMode] : 0.3);
+    PV.Renderer.endFrame();
+    refreshHud();
+  }
+
   function drawFrame(t) {
     const dt = Math.min(0.05, Math.max(0, (t - lastT) / 1000));
     lastT = t;
     PV.Renderer.setTime(t / 1000);
+    if (PV.SCENE === 'path') { drawPathFrame(t, dt); return; }
     PV.Renderer.setRain(rain ? 1 : 0, t / 1000);
     if (rain !== rainSnd) { rainSnd = rain; PV.Audio.rainBed(rain); }
     // bird chirp timer (HPT hud_audio :1152-1155): suppressed while raining
@@ -4563,6 +5904,7 @@
   }
 
   let drawOff = false;
+  let stepT = 0; // slice 41: synthetic monotonic clock for step() probes
   // === slice 40: auto perf ladder — rAF-interval EMA drives render scale +
   // quality step-down so weak GPUs get relief without ops (HPT preset spirit)
   const SCALES = [1, 0.85, 0.7, 0.55];
@@ -4622,7 +5964,29 @@
       };
     },
     place: function (c, r, type) { plantAt(c, r, type || 'pea'); refreshHud(); },
-    setCam: function (k, snap) { curCam = k; PV.Cam.applyPreset(k, snap); },
+    setCam: function (k, snap) {
+      if (PV.SCENE === 'path') {
+        camMode = k;
+        if (k !== 'follow') PV.Cam.applyPreset(k, snap);
+        return;
+      }
+      curCam = k; PV.Cam.applyPreset(k, snap);
+    },
+    // === slice 41 hooks: scene / path-camera / weather / 笑笑 probes ===
+    scene: function (k) { if (k === undefined) return PV.SCENE; return setScene(k); },
+    camMode: function (m) {
+      if (m === undefined) return PV.SCENE === 'path' ? camMode : curCam;
+      if (PV.SCENE === 'path') { camMode = m; if (m !== 'follow') PV.Cam.applyPreset(m, false); }
+      return camMode;
+    },
+    weather: function (k) { if (k === undefined) return PV.Weather.key; return PV.Weather.apply(k); },
+    weatherState: function () { return PV.Weather.state(); },
+    weatherAuto: function (b) { if (b === undefined) return PV.Weather.auto; return PV.Weather.setAuto(b); },
+    nextWeather: function (d) { return PV.Weather.next(d || 1); },
+    charState: function () { return PV.Char.state(); },
+    charProbe: function () { return PV.Char.probe(); },
+    charForceIdle: function () { return PV.Char.forceIdle(); },
+    pathInfo: function () { return PV.Path.info(); },
     focusCell: function (c, r) { PV.Cam.focusCell(c, r); },
     // world cell -> NDC [-1,1] (z = clip w, must be > 0 when on screen)
     projectCell: function (c, r) {
@@ -4672,9 +6036,17 @@
       return PV.Zombies.list.map((z) => ({ row: z.row, x: +z.x.toFixed(2), hp: Math.round(z.hp), state: z.state, slowT: +z.slowT.toFixed(2), type: z.type }));
     },
     step: function (n) {
-      var t0 = performance.now();
+      // === slice 41: monotonic synthetic clock — repeated step(1) calls in a
+      // tight loop previously got dt~0 (performance.now() re-read per call),
+      // freezing the walk cycle. Now each step always advances >= 16.7ms. ===
       var count = n || 1;
-      for (var i = 0; i < count; i++) drawFrame(t0 + i * 16.7);
+      stepT = Math.max(stepT + 16.7, performance.now());
+      var t0 = stepT;
+      for (var i = 0; i < count; i++) {
+        stepT = t0 + i * 16.7;
+        drawFrame(stepT);
+      }
+      stepT += 16.7;
       return PV.Plants.list.length;
     },
     version: PV.VERSION,

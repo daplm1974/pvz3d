@@ -413,6 +413,61 @@ pvz3d 与 HPT 同构的工程纪律（抄自 HPT AGENTS.md 契约）：
   横板直接 trs；rotY(yaw) 把 local +x 映到 (cos yaw,0,-sin yaw)——X 撑要面内
   对角须 yaw=atan2(-uz,ux)，panel 要法线朝外须 yaw=atan2(ux,uz)。
 
+### U55 森林小路场景（样条土路 + 植足步态 + 天气表接线）
+- 源：`skills/pack/01-weather-presets.md`（HPT glsl_common.js :30-197
+  WEATHER_PRESETS 逐字 9 档 × 16 字段）+ :254-256 apply 回退规则 + pack/03
+  tuft 几何（U52/U53 已入库）+ HPT track_ground 样条/keep-out 精神。
+- 新模块：weather.js（表 + apply/next/setAuto/tick/state）、path.js（路/植被/
+  碎石/远墙/AO + audit）、char.js（笑笑分段绑定 + 步态）。build.py ORDER 在
+  main.js 前 += weather/path/char。
+- 路：Catmull-Rom 控制点（kit.tubeGeo :86-93 同款公式）+ 弧长 LUT（600 采样，
+  恒速行走）+ 150 段 ribbon（y=0.012，褐色顶点色触发 FS moss gate
+  `vC.g<=vC.r*0.9`）+ gravel 族贴图（useTex 'gravel' 2.2/1.1）。
+- 植被带：路侧树复用 forest.js 导出 kit（F._kit：pushMesh/pushCard/clusterCards/
+  tubeGeo/expandTpl/hsh/GA）松/阔叶/birch；灌木 tubeGeo 茎 + clusterCards；蕨/
+  花簇用 grass.js 导出 G._geo 逐字几何实例化 wind=0（坑 #20/#21 无事故路径）；
+  路缘碎石实例（椭球 proto 与 forest pebbleGeo :493-510 同尺寸）；130 锥远墙
+  40-72m 撑地平线。
+- keep-out：拒绝采样循环头（tries 上限 + 池 guard + 成功 i++）+ distToRoad
+  数学判定（220 点折线）；tree >halfW+1.7 / shrub >halfW+1.0 / fern·flw
+  >halfW+0.30；audit() 导出违规/最小距离/计数供门断言（violations==0）。
+- 笑笑：分段绑定（头/躯干/双臂/双腿独立模型矩阵，几何 = mesh.js box/limb
+  模板）；步态 = 植足（foot-planting）：stance 相脚底世界坐标钉死在锚点
+  （路面采样点 + 角色右向量侧偏，与髋同侧——用路面法线会把脚放到反侧，
+  gap=2×0.075，本 slice 修复），swing 相 smoothstep 插值锚点 + 0.10 抬脚；
+  body bob = |sin(2π·phase)|；臂摆与同侧腿反相；idle 7-13s 随机停步看花
+  （headYaw→最近花 ≤3.5m，headPitch+0.30）；路端掉头。
+  探针：stance 脚漂移 <1cm / 肢体底 == 脚锚 <3cm / 位移 ∥ 切线 dot>0.9。
+- 天气接线：renderer FS 加 uLightC/uHemiSky/uHemiGround（默认值 = slice 41 前
+  硬编码值，game 模式零变化），SKYFS 改三层 uHor→uMid→uZen 渐变；
+  R.setWeather(preset,key) 驱光向/光色/hemi + 天空三层 + fog 色 + storm
+  (downpour) + exposure + wetness→setWet（path 场景 wet 链）+ rainOpacity→
+  post 雨丝；R.clearWeather() 场景回切恢复 game look。
+- 场景切换：main.js PV.SCENE 'game'|'path'；V 键 / hook scene()；path 帧不画
+  任何 game 元素（lawn/soil/house/plants/zombies/Econ 全跳）；相机 follow
+  （默认，yaw=atan2(-朝向) 身后置）/ iso / tactical（C 键循环）。
+- **登记偏差**：
+  - D1 wetness：源表 5 档缺 wetness（overcast/storm_break/downpour/dusk/dawn）
+    → 加载期 filledWetness 按 clamp(rainDensity*0.5, 0.15, 0.9) 补齐并导出，
+    门断言补齐确定性。
+  - D2 tyndallStrength/tyndallColor：宿主无 godray 消费端 → 忽略不参与曝光
+    （pack/01 规则）；pack/02 的 tyndall 光柱实现留待别项目。
+  - D3 cloudBright/cloudDark：sky.js 云为烘焙顶点色、无逐档 tint 消费端 →
+    云保持烘焙色（三层天空已表达逐档氛围）。
+  - D4 天空渐变 2-stop→3-stop（uHor/uMid/uZen）；默认 mid≈mix(HOR,ZEN,0.45)
+    近似旧曲线，game 模式观感微差，登记。
+  - D5 笑笑阴影：mul-blend dapple quad 在深色土路上呈硬边黑方块 → 改径向 AO
+    软影（树底 AO 同约定，alpha 0.55）。
+  - D6 GL 底噪：每帧 2× INVALID_OPERATION(1282)，slice-40 旧构建两场景同在
+    （git stash 实测对照），渲染/截图不受影响 → 门改基线回归（path 场景错误
+    率 ≤ game 基线），不追根因。
+  - D7 rain3d：3D 雨丝按 rainDensity/2 子集绘制（0.15..1 下限），game 模式
+    draw(R) 全量零变化。
+  - D8 iso/tactical 自由机位轨道环可能被路侧树遮挡（森林场景语义）；follow
+    机位走廊（路 ±1.0m）由数学 keep-out 保证。
+- gate：qa/slice41_test.js 47 断言（表契约/keep-out/无滑移/三元同变/自动循环/
+  基线回归/perf）进 run-gates.bat；qa/s41_shots.js 12 图（3 验收 + 9 档天气）。
+
 ### U15 QA 取图链路（本项目自建，非 HPT 单元）
 - 页内 `__PVZ3D.pushShot(name)`：canvas.toDataURL → fetch POST → `qa/cap_server.js`(9226) 落盘。
 - gate bat 开头自起服务器；gate 脚本取图行已替换为 pushShot 三元式。
@@ -475,6 +530,14 @@ pvz3d 与 HPT 同构的工程纪律（抄自 HPT AGENTS.md 契约）：
 23. **视差投影 ≠ 实际位置**：close/iso 机位下 15-25m 外的西南林缘 prop 会投影
     到草坪视觉上（远物偏高）：验收"房子跟前"类抱怨必须用同机位 A/B（__noHydr
     重 init + setCam(snap)）确认归属，不能凭单张截图判位置。
+24. **stance 锚点侧偏要用角色右向量，不是路面法线**：path.normalAt 随行走方向
+    翻转（dir=-1 时左右互换），髋偏移却用右向量 (fz,-fx)——两侧相反时脚钉在
+    反侧，limb 底 == 脚锚差恰 = 2×侧偏 0.075=0.15。植足锚点一律
+    `[cx + fz*side*w, cz - fx*side*w]`（f = 朝向切线）。
+25. **step(1) 紧循环 dt≈0 冻结步态**：main.js step() 每次重读 performance.now()
+    作 t0，同一 eval 任务内连调 step(1) 时 lastT 已追平 → dt=0 → 角色 p 冻结、
+    stance 转移永不发生（探针误报"无 stance 帧"）。step 需单调合成时钟
+    （stepT = max(stepT+16.7, now)，帧内 i*16.7 递增）。
 
 ## 5. 验证与 QA 基建
 

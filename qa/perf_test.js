@@ -9,6 +9,7 @@
   ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } };
   const send = (method, params = {}) => new Promise((res) => { const i = ++id; pend.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
   const ev = async (x) => { const r = await send('Runtime.evaluate', { expression: x, returnByValue: true }); return r.result && r.result.result ? r.result.result.value : 'none'; };
+  await ev('window.PV.__PVZ3D.scene("game")'); // defensive: perf gate always runs the game scene
   await ev('window.PV.__PVZ3D.reset()');
   // load: 30 plants + 8 zombies + forced wave peas flying
   for (let r = 0; r < 5; r++) for (let c = 0; c < 6; c++) await ev(`window.PV.__PVZ3D.place(${c}, ${r})`);

@@ -9,6 +9,10 @@
   PV.FILTER = 0;
   // weather mood (HPT glsl_common :178 MIST): 0 clear / 1 mist
   PV.MOOD = 0;
+  // === slice 41: scene mode — 'game' (森林草坪塔防, default) / 'path'
+  // (森林小路: 样条土路 + 笑笑行走 + 9 档天气驱动). Renderer reads this to
+  // route the wet chain (setRain/setWet) without a load-order dependency. ===
+  PV.SCENE = 'game';
   // post-chain gates per preset (HPT glsl_common :274-277 pattern): kuh/ssr off on low
   PV.QUALITY = { low: { dpr: 1.0, kuh: 0, ssr: 0 }, med: { dpr: 1.25, kuh: 1, ssr: 1 }, high: { dpr: 1.5, kuh: 1, ssr: 1 } };
   PV.QUALITY_KEY = 'med';

@@ -8,7 +8,7 @@ if errorlevel 1 set PY=C:\Users\dap_c\.dsh\dsh-runtimes\dsh-primary-runtime\depe
 echo === build check ===
 %PY% scripts\build.py --check
 if errorlevel 1 goto :fail
-for %%t in (slice2_test slice5_test slice6_test slice10_test slice11_test slice14_test perf_test) do (
+for %%t in (slice2_test slice5_test slice6_test slice10_test slice11_test slice14_test slice41_test perf_test) do (
   echo === %%t ===
   node qa\%%t.js
   if errorlevel 1 goto :fail

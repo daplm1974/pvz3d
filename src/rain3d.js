@@ -81,8 +81,12 @@
     gl.bindVertexArray(null);
   };
 
-  R3.draw = function (R) {
+  // slice 41: frac = weather rainDensity/2 subset draw (0.15..1); game mode
+  // calls draw(R) => frac undefined => full count (unchanged behavior)
+  R3.draw = function (R, frac) {
     const gl = R.gl;
+    const f = Math.min(1, Math.max(0.15, frac === undefined ? 1 : frac));
+    const n = Math.max(6, Math.round(R3.count * f / 6) * 6); // 6 verts per streak
     gl.uniform1f(R.u.cull, 1);
     gl.uniform1f(R.u.fall, 1);
     R.setUnlit(1);
@@ -91,7 +95,7 @@
     R.setModel(PV.m4.ident());
     R.setColor(1, 1, 1);
     R.bind(R3.vao);
-    R.draw(R3.count);
+    R.draw(n);
     R.endBlend();
     // === splash burst pass (HPT fx_rain raindrop ground impacts) ===
     gl.uniform1f(R.u.splash, 1);
