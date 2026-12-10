@@ -1,42 +1,45 @@
-<!doctype html>
-<html lang="zh">
+<!DOCTYPE html>
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Autumn Valley — Logging Semi</title>
+<title>Autumn Valley 鈥?Logging Semi (procedural WebGL2)</title>
 <style>
   html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden; }
-  #c { display: block; width: 100vw; height: 100vh; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud {
+    position: fixed; left: 10px; top: 10px; z-index: 10; color: #f5e9d0;
+    font: 12px/1.55 "Segoe UI", system-ui, sans-serif; text-shadow: 0 1px 2px #000a;
+    background: #0006; padding: 8px 10px; border-radius: 8px; pointer-events: none;
+    white-space: pre; backdrop-filter: blur(2px);
+  }
+  #hud b { color: #ffd27a; }
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
+<canvas id="gl"></canvas>
+<div id="hud"></div>
 <script>
 'use strict';
-/* =====================================================================
-   Autumn Valley — Logging Semi (standalone single-file WebGL2 animation)
-   ---------------------------------------------------------------------
-   宿主通检（skills/pack/README §宿主适配通检）逐条落实：
-   1. gamma/boost 链：本文件 composite 走 ACES + sRGB encode，所有调色板
-      数值按线性空间 authored（坑 #22 算式内化，无 atlas tint×boost 链）。
-   2. attr 布局：loc0=pos(3) loc1=color(3) loc2=normal(3) loc3=uv(2, 仅路/
-      瀑布绑定，其余走 generic 常量)；实例化 loc4=iPos(3) loc5=iData(4)
-      loc6=iTint(3)——本文件自定自洽，无跨工程错位（坑 #20 不适用但登记）。
-   3. 精度：所有 program 双 stage 显式 `precision highp float;`，跨 stage
-      同名 uniform 一律同精度（坑 #13 规避）。
-   4. 实例化 draw 路径：树/岩/尘土均逐帧 instanced；尘土在 FBO pass 内
-      逐帧 bufferSubData——坑 #21 风险已登记，QA 截图验证可见性。
-   5. gate 自建：qa/valley_qa.js（CDP 9224）断言 + perf + 双机位截图。
-   全部几何/曲线/动画/着色器程序化生成，零外部资源。确定性：seeded RNG。
-   ===================================================================== */
-(function () {
-  // ---------- math ----------
+(() => {
+  // ================================================================
+  //  Autumn Valley 鈥?Logging Semi.  Single-file procedural WebGL2.
+  //  No external resources: geometry, curves, textures (Canvas2D PBR
+  //  albedo+height -> sobel normals), shaders, animation all inline.
+  // ================================================================
+  const PREC = '#version 300 es\nprecision highp float;\n';
+  const cv = document.getElementById('gl');
+  const hud = document.getElementById('hud');
+  const gl = cv.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
+  if (!gl) { hud.textContent = 'WebGL2 unavailable'; return; }
+
+  // ---------------- math ----------------
   const M = {
-    ident: () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
-    mul(a, b) { // a·b (column-major, b applied first)
+    ident: () => [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+    mul(a, b) {
       const o = new Array(16);
       for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
-        o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+        o[c*4+r] = a[r]*b[c*4] + a[4+r]*b[c*4+1] + a[8+r]*b[c*4+2] + a[12+r]*b[c*4+3];
       }
       return o;
     },
@@ -44,399 +47,442 @@
       if (sx === undefined) { sx = sy = sz = 1; }
       else if (sy === undefined) { sy = sz = sx; }
       else if (sz === undefined) { sz = sx; }
-      return [sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, x, y, z, 1];
+      return [sx,0,0,0, 0,sy,0,0, 0,0,sz,0, x,y,z,1];
     },
-    rotY(a) { const c = Math.cos(a), s = Math.sin(a); return [c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]; },
-    rotX(a) { const c = Math.cos(a), s = Math.sin(a); return [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]; },
-    persp(fov, asp, n, f) {
-      const t = 1 / Math.tan(fov / 2);
-      return [t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, (2 * f * n) / (n - f), 0];
+    rotX(a) { const c = Math.cos(a), s = Math.sin(a); return [1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]; },
+    rotY(a) { const c = Math.cos(a), s = Math.sin(a); return [c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]; },
+    rotZ(a) { const c = Math.cos(a), s = Math.sin(a); return [c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]; },
+    persp(fovy, asp, n, f) {
+      const t = 1 / Math.tan(fovy / 2);
+      return [t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0];
     },
-    lookAt(e, t, up) {
-      const z = norm3(sub3(e, t)), x = norm3(cross3(up, z)), y = cross3(z, x);
-      return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0,
-        -dot3(x, e), -dot3(y, e), -dot3(z, e), 1];
+    lookAt(e, c, u) {
+      let zx = e[0]-c[0], zy = e[1]-c[1], zz = e[2]-c[2];
+      let l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;
+      let xx = u[1]*zz - u[2]*zy, xy = u[2]*zx - u[0]*zz, xz = u[0]*zy - u[1]*zx;
+      l = Math.hypot(xx, xy, xz) || 1; xx /= l; xy /= l; xz /= l;
+      const yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+      return [xx,yx,zx,0, xy,yy,zy,0, xz,yz,zz,0,
+        -(xx*e[0]+xy*e[1]+xz*e[2]), -(yx*e[0]+yy*e[1]+yz*e[2]), -(zx*e[0]+zy*e[1]+zz*e[2]), 1];
     },
   };
-  function sub3(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
-  function cross3(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
-  function dot3(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-  function norm3(a) { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
-  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const v3 = {
+    sub: (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]],
+    add: (a, b) => [a[0]+b[0], a[1]+b[1], a[2]+b[2]],
+    scl: (a, s) => [a[0]*s, a[1]*s, a[2]*s],
+    lerp: (a, b, t) => [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t],
+    dot: (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2],
+    len: (a) => Math.hypot(a[0], a[1], a[2]),
+    nrm(a) { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0]/l, a[1]/l, a[2]/l]; },
+    cross: (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]],
+  };
   const lerp = (a, b, t) => a + (b - a) * t;
+  const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
   const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-  // seeded RNG (determinism)
+  // ---------------- seeded RNG + noise ----------------
   function makeRand(seed) {
-    let s = seed >>> 0;
-    return function () {
-      s |= 0; s = (s + 0x6D2B79F5) | 0;
-      let t = Math.imul(s ^ (s >>> 15), 1 | s);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
+    let s = (seed >>> 0) || 1;
+    return () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
   }
-  const rnd = makeRand(41042);
-  // value noise (JS side, terrain build)
-  function h2(x, y) { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); }
+  const h2 = (x, y) => {
+    const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+    return s - Math.floor(s);
+  };
   function vn(x, y) {
-    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const xf = x - xi, yf = y - yi;
     const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
     return lerp(lerp(h2(xi, yi), h2(xi + 1, yi), u), lerp(h2(xi, yi + 1), h2(xi + 1, yi + 1), u), v);
   }
-  function vn3(x, y) { return vn(x, y) * 0.62 + vn(x * 2.13 + 7.7, y * 2.13 - 3.1) * 0.26 + vn(x * 4.7 - 1.3, y * 4.7 + 9.2) * 0.12; }
-
-  // ---------- GL boot ----------
-  const canvas = document.getElementById('c');
-  const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
-  if (!gl) { document.body.innerHTML = '<p style="color:#fff;font:16px monospace">WebGL2 unavailable</p>'; return; }
-  function compile(type, src) {
-    const s = gl.createShader(type);
-    gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('shader: ' + gl.getShaderInfoLog(s) + '\n' + src.split('\n').map((l, i) => (i + 1) + ': ' + l).join('\n'));
+  function vn3(x, y, z) {
+    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+    const xf = x - xi, yf = y - yi, zf = z - zi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf), w = zf * zf * (3 - 2 * zf);
+    const n000 = h2(xi + zi * 57, yi), n100 = h2(xi + 1 + zi * 57, yi);
+    const n010 = h2(xi + (yi + 1) * 57, zi * 57 + 0), n110 = h2(xi + 1 + (yi + 1) * 57, zi * 57 + 0);
+    // zi blend via hashed slices (cheap 3d value noise)
+    const n001 = h2(xi + (zi + 1) * 131, yi + 7), n101 = h2(xi + 1 + (zi + 1) * 131, yi + 7);
+    const n011 = h2(xi + (yi + 1 + zi + 1) * 131, 13), n111 = h2(xi + 1 + (yi + 1 + zi + 1) * 131, 13);
+    return lerp(
+      lerp(lerp(n000, n100, u), lerp(n010, n110, u), v),
+      lerp(lerp(n001, n101, u), lerp(n011, n111, u), v), w);
+  }
+  function fbm(x, y, oct) {
+    let a = 0.5, f = 1, s = 0;
+    for (let i = 0; i < (oct || 4); i++) { s += a * vn(x * f, y * f); f *= 2.03; a *= 0.5; }
     return s;
   }
-  function program(vs, fs) {
-    const p = gl.createProgram();
-    gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
-    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
-    const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-    for (let i = 0; i < n; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
-    return { p, u };
+
+  // ---------------- Canvas2D PBR texture factory ----------------
+  // paint(u, v) -> [r, g, b, height]  (0..1). albedo uploaded as sRGB,
+  // height -> sobel -> tangent-space normal map (RGB8).
+  function pbrTex(size, paint, opts) {
+    opts = opts || {};
+    const alb = new Uint8Array(size * size * 4);
+    const hgt = new Float32Array(size * size);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const p = paint(x / size, y / size);
+      const i = (y * size + x) * 4;
+      alb[i] = clamp(p[0], 0, 1) * 255; alb[i+1] = clamp(p[1], 0, 1) * 255;
+      alb[i+2] = clamp(p[2], 0, 1) * 255; alb[i+3] = p.length > 4 ? clamp(p[4], 0, 1) * 255 : 255;
+      hgt[y * size + x] = p[3];
+    }
+    const nrm = new Uint8Array(size * size * 4);
+    const at = (x, y) => hgt[((y + size) % size) * size + ((x + size) % size)];
+    const S = opts.strength === undefined ? 2.0 : opts.strength;
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const dx = (at(x+1,y-1) + 2*at(x+1,y) + at(x+1,y+1)) - (at(x-1,y-1) + 2*at(x-1,y) + at(x-1,y+1));
+      const dy = (at(x-1,y+1) + 2*at(x,y+1) + at(x+1,y+1)) - (at(x-1,y-1) + 2*at(x,y-1) + at(x+1,y-1));
+      let nx = -dx * S, ny = -dy * S, nz = 1;
+      const l = Math.hypot(nx, ny, nz);
+      const i = (y * size + x) * 4;
+      nrm[i] = (nx / l * 0.5 + 0.5) * 255; nrm[i+1] = (ny / l * 0.5 + 0.5) * 255;
+      nrm[i+2] = (nz / l * 0.5 + 0.5) * 255; nrm[i+3] = 255;
+    }
+    return { size, alb, nrm };
   }
-  const PREC = '#version 300 es\nprecision highp float;\n';
-
-  // ---------- shared GLSL chunks ----------
-  const NOISE = `
-    float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
-    float vn2(vec2 p){
-      vec2 i = floor(p), f = fract(p); vec2 u = f*f*(3.0-2.0*f);
-      return mix(mix(h21(i), h21(i+vec2(1,0)), u.x), mix(h21(i+vec2(0,1)), h21(i+vec2(1,1)), u.x), u.y);
+  function mkTex(data, size, srgb) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    if (srgb) {
+      // WebGL2: use SRGB8 internal format instead 鈥?re-upload with sRGB
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.deleteTexture(t);
+      const t2 = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t2);
+      const conv = new Uint8Array(data.length);
+      gl.bindTexture(gl.TEXTURE_2D, t2);
+      // texStorage not needed; use SRGB8 via texImage2D internalformat
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      return t2;
     }
-    float fbm(vec2 p){ return vn2(p)*0.62 + vn2(p*2.13+7.7)*0.26 + vn2(p*4.7-1.3)*0.12; }
-  `;
+    return t;
+  }
 
-  // ---------- scene shaders (terrain/road/tree/rock/truck via uMode) ----------
-  const SCENE_VS = PREC + `
-    layout(location=0) in vec3 aPos;
-    layout(location=1) in vec3 aCol;
-    layout(location=2) in vec3 aNor;
-    layout(location=3) in vec2 aUv;
-    uniform mat4 uVP, uModel;
-    out vec3 vW; out vec3 vN; out vec3 vC; out vec2 vUv;
-    void main(){
-      vec4 w = uModel * vec4(aPos, 1.0);
-      vW = w.xyz; vN = mat3(uModel) * aNor; vC = aCol; vUv = aUv;
-      gl_Position = uVP * w;
-    }`;
-  const SCENE_INST_VS = PREC + `
-    layout(location=0) in vec3 aPos;
-    layout(location=1) in vec3 aCol;
-    layout(location=2) in vec3 aNor;
-    layout(location=4) in vec3 iPos;
-    layout(location=5) in vec4 iData; // x=scale y=rotZ? y=rot y? unused z
-    layout(location=6) in vec3 iTint;
-    uniform mat4 uVP, uModel;
-    out vec3 vW; out vec3 vN; out vec3 vC; out vec2 vUv;
-    void main(){
-      float c = cos(iData.y), s = sin(iData.y);
-      mat3 R = mat3(c,0.0,-s, 0.0,1.0,0.0, s,0.0,c);
-      vec3 lp = R * (aPos * iData.x);
-      vec4 w = uModel * vec4(iPos + lp, 1.0);
-      vW = w.xyz; vN = mat3(uModel) * (R * aNor); vC = aCol * iTint; vUv = vec2(0.0);
-      gl_Position = uVP * w;
-    }`;
-  const SCENE_FS = PREC + NOISE + `
-    uniform vec3 uCamPos, uLightDir, uLightC, uHemiSky, uHemiGround, uFogC;
-    uniform float uFogD, uTime, uSpotI;
-    uniform vec3 uSpotPos, uSpotDir, uSpotC;
-    uniform int uMode; // 0 terrain 1 road 2 tree 3 rock 4 truck 5 emissive
-    in vec3 vW; in vec3 vN; in vec3 vC; in vec2 vUv;
-    out vec4 o;
-    vec3 light(vec3 n, vec3 alb){
-      vec3 hemi = mix(uHemiGround, uHemiSky, 0.5 + 0.5*n.y);
-      vec3 c = alb * (hemi + uLightC * max(dot(n, uLightDir), 0.0));
-      if (uSpotI > 0.5) {
-        vec3 sd = normalize(uSpotPos - vW);
-        float cone = smoothstep(0.86, 0.955, dot(sd, uSpotDir));
-        float att = 1.0 / (1.0 + 0.018 * dot(uSpotPos - vW, uSpotPos - vW));
-        c += uSpotC * cone * att * max(dot(n, -uSpotDir), 0.0) * alb;
+  // painters (all procedural, seeded)
+  const rndG = makeRand(90210);
+  function gravelPaint(u, v) {
+    const g = fbm(u * 14, v * 14, 4);
+    const peb = h2(Math.floor(u * 64), Math.floor(v * 64));
+    const base = 0.42 + 0.20 * g + 0.10 * (peb - 0.5);
+    const r = base * 1.02, gg = base * 0.94, b = base * 0.82;
+    return [r, gg, b, g * 0.7 + peb * 0.3];
+  }
+  function dirtPaint(u, v) {
+    const g = fbm(u * 10, v * 10, 4);
+    const base = 0.34 + 0.16 * g;
+    return [base * 1.05, base * 0.88, base * 0.68, g];
+  }
+  function grassPaint(u, v) {
+    const g = fbm(u * 16, v * 16, 4);
+    const bl = h2(Math.floor(u * 96), Math.floor(v * 96));
+    const base = 0.30 + 0.14 * g;
+    return [base * (0.55 + 0.2 * bl), base * 0.95, base * 0.42, g * 0.6 + bl * 0.4];
+  }
+  function soilPaint(u, v) {
+    const g = fbm(u * 8, v * 8, 3);
+    const base = 0.30 + 0.14 * g;
+    return [base * 1.0, base * 0.82, base * 0.60, g];
+  }
+  function rockPaint(u, v) {
+    const str = Math.sin(v * 60 + fbm(u * 6, v * 6, 3) * 8) * 0.5 + 0.5;
+    const g = fbm(u * 14, v * 14, 4);
+    const base = 0.34 + 0.10 * g + 0.08 * str;
+    return [base * 1.0, base * 0.95, base * 0.88, str * 0.6 + g * 0.4];
+  }
+  function barkPaint(u, v) {
+    const ridge = Math.abs(Math.sin(u * 40 + fbm(u * 4, v * 4, 3) * 6));
+    const g = fbm(u * 8, v * 24, 4);
+    const base = 0.26 + 0.14 * ridge + 0.08 * g;
+    return [base * 1.05, base * 0.86, base * 0.66, ridge * 0.7 + g * 0.3];
+  }
+  function ringsPaint(u, v) {
+    // log end cap: concentric rings + radial cracks
+    const dx = u - 0.5, dy = v - 0.5;
+    const r = Math.hypot(dx, dy) * 2;
+    const ring = Math.sin(r * 40 + fbm(u * 6, v * 6, 3) * 4) * 0.5 + 0.5;
+    const crack = sstep(0.75, 1.0, fbm(Math.atan2(dy, dx) * 3, r * 2, 3));
+    const base = 0.40 + 0.09 * ring - 0.22 * crack;
+    return [base * 1.0, base * 0.82, base * 0.60, ring * 0.5];
+  }
+  function strataPaint(u, v) {
+    const band = Math.sin(v * 90 + fbm(u * 3, v * 3, 4) * 10) * 0.5 + 0.5;
+    const g = fbm(u * 10, v * 30, 4);
+    const base = 0.36 + 0.12 * band + 0.06 * g;
+    return [base * 1.02, base * 0.92, base * 0.80, band * 0.8 + g * 0.2];
+  }
+  // alpha-card canopy painters (RGBA: leaf cluster blobs)
+  function leafCardPaint(seed, colFn) {
+    const rr = makeRand(seed);
+    const blobs = [];
+    for (let i = 0; i < 22; i++) blobs.push([rr(), rr(), 0.09 + rr() * 0.14]);
+    return (u, v) => {
+      let a = 0, col = [0, 0, 0];
+      for (const b of blobs) {
+        const d = Math.hypot(u - b[0], v - b[1]);
+        const k = sstep(b[2], b[2] * 0.4, d);
+        if (k > 0) { const c = colFn(b, k); col = [lerp(col[0], c[0], k), lerp(col[1], c[1], k), lerp(col[2], c[2], k)]; a = Math.max(a, k); }
       }
-      return c;
+      const h = fbm(u * 20, v * 20, 3);
+      a *= sstep(0.0, 0.07, Math.min(u, 1 - u)) * sstep(0.0, 0.07, Math.min(v, 1 - v));
+      return [col[0], col[1], col[2], h, a];
+    };
+  }
+  function fernPaint(u, v) {
+    // rosette: radial fronds
+    const dx = u - 0.5, dy = v - 0.5;
+    const ang = Math.atan2(dy, dx), r = Math.hypot(dx, dy) * 2;
+    const frond = Math.pow(Math.abs(Math.sin(ang * 7 + r * 3)), 1.5);
+    const a = sstep(1.0, 0.25, r) * sstep(0.15, 0.45, frond);
+    const g = fbm(u * 12, v * 12, 3);
+    return [0.16 + 0.10 * g, 0.34 + 0.14 * g, 0.14, g, a];
+  }
+  function flowerPaint(u, v) {
+    const rr = makeRand(777);
+    const dots = [];
+    for (let i = 0; i < 9; i++) dots.push([rr(), rr()]);
+    let a = 0, col = [0, 0, 0];
+    for (const d of dots) {
+      const k = sstep(0.09, 0.03, Math.hypot(u - d[0], v - d[1]));
+      if (k > 0) { col = [lerp(col[0], 0.95, k), lerp(col[1], 0.92, k), lerp(col[2], 0.75, k)]; a = Math.max(a, k); }
     }
-    void main(){
-      vec3 n = normalize(vN);
-      vec3 alb;
-      if (uMode == 0) {
-        // terrain: autumn ground / rock strata on steep / snow on high flats
-        float slope = 1.0 - n.y;
-        float g = fbm(vW.xz * 0.14);
-        vec3 autumn = mix(vec3(0.36,0.26,0.10), vec3(0.52,0.34,0.10), g);
-        autumn = mix(autumn, vec3(0.30,0.30,0.12), fbm(vW.xz*0.05+3.0)*0.5);
-        float rockN = fbm(vW.xz * 0.35 + vW.y * 0.22);
-        vec3 rock = mix(vec3(0.30,0.26,0.22), vec3(0.46,0.40,0.34), rockN);
-        rock *= 0.85 + 0.3 * fbm(vec2(vW.y*0.9, rockN*4.0)); // strata banding
-        alb = mix(autumn, rock, smoothstep(0.28, 0.52, slope));
-        float snow = smoothstep(30.0, 42.0, vW.y) * (1.0 - smoothstep(0.45, 0.7, slope));
-        alb = mix(alb, vec3(0.95, 0.96, 1.0) * (0.9 + 0.2 * fbm(vW.xz * 0.6)), snow);
-      } else if (uMode == 1) {
-        // road: dirt + wheel ruts + gravel speckle
-        float rut = smoothstep(0.10, 0.0, abs(abs(vUv.x - 0.5) - 0.26));
-        float sp = fbm(vW.xz * 2.2);
-        alb = mix(vec3(0.34,0.26,0.18), vec3(0.44,0.34,0.24), sp);
-        alb *= 1.0 - rut * 0.35;
-        alb *= 0.9 + 0.25 * fbm(vW.xz * 6.0);
-      } else if (uMode == 2) {
-        alb = vC * (0.85 + 0.3 * fbm(vW.xz * 1.5 + vW.y));
-      } else if (uMode == 3) {
-        alb = vC * (0.8 + 0.4 * fbm(vW.xz * 0.8 + vW.y * 0.7));
-      } else if (uMode == 4) {
-        alb = vC;
-      } else {
-        o = vec4(vC, 1.0); // emissive (headlights / lamps)
-        return;
+    return [col[0], col[1], col[2], 0.5, a];
+  }
+  function waterNormalPaint(u, v) {
+    const g = fbm(u * 6, v * 6, 4);
+    const r = fbm(u * 18 + 3.1, v * 18, 3);
+    return [0.5, 0.5, 0.5, g * 0.7 + r * 0.3];
+  }
+
+  const TEX = {};
+  TEX.gravel = pbrTex(128, gravelPaint);
+  TEX.dirt = pbrTex(128, dirtPaint);
+  TEX.grass = pbrTex(128, grassPaint);
+  TEX.soil = pbrTex(128, soilPaint);
+  TEX.rock = pbrTex(128, rockPaint);
+  TEX.strata = pbrTex(128, strataPaint, { strength: 3.0 });
+  TEX.bark = pbrTex(128, barkPaint, { strength: 3.0 });
+  TEX.rings = pbrTex(64, ringsPaint);
+  TEX.leafA = pbrTex(64, leafCardPaint(4101, (b, k) => [0.85 + 0.1 * b[2], 0.45 + 0.2 * b[0], 0.10]));
+  TEX.leafP = pbrTex(64, leafCardPaint(4102, (b, k) => [0.13 + 0.08 * b[0], 0.32 + 0.10 * b[2], 0.14]));
+  TEX.fern = pbrTex(64, fernPaint);
+  TEX.flower = pbrTex(64, flowerPaint);
+  TEX.waterN = pbrTex(128, waterNormalPaint, { strength: 2.4 });
+  const TX = {};
+  for (const k of Object.keys(TEX)) {
+    TX[k] = { alb: mkTex(TEX[k].alb, TEX[k].size, true), nrm: mkTex(TEX[k].nrm, TEX[k].size, false) };
+  }
+
+  // ---------------- weather table (9 presets, 17-field contract) ----------------
+  // fields: dir col hemiSky hemiGround fogCol skyZen skyMid skyHor
+  //         cloudA cloudB cloudCov tyndall exposure rainDensity rainOpacity wetness
+  const WEATHER_ORDER = ['drizzle', 'overcast', 'storm_break', 'downpour', 'dusk', 'dawn', 'goldmist', 'clear', 'mist'];
+  const WEATHER = {
+    drizzle: {
+      dir: [-0.42, 0.52, -0.38], col: [0.72, 0.68, 0.62], hemiSky: [0.55, 0.58, 0.62], hemiGround: [0.30, 0.26, 0.20],
+      fogCol: [0.62, 0.62, 0.60], skyZen: [0.42, 0.47, 0.55], skyMid: [0.58, 0.62, 0.66], skyHor: [0.72, 0.72, 0.70],
+      cloudA: [0.52, 0.54, 0.58], cloudB: [0.66, 0.68, 0.70], cloudCov: 0.75,
+      tyndall: 0.10, exposure: 0.95, rainDensity: 0.30, rainOpacity: 0.40, wetness: 0.45,
+    },
+    overcast: {
+      dir: [-0.45, 0.55, -0.35], col: [0.68, 0.68, 0.66], hemiSky: [0.52, 0.54, 0.56], hemiGround: [0.28, 0.25, 0.20],
+      fogCol: [0.60, 0.60, 0.58], skyZen: [0.48, 0.50, 0.54], skyMid: [0.60, 0.62, 0.64], skyHor: [0.70, 0.70, 0.68],
+      cloudA: [0.55, 0.56, 0.58], cloudB: [0.68, 0.69, 0.70], cloudCov: 0.85,
+      tyndall: 0.08, exposure: 0.95, rainDensity: 0.0, rainOpacity: 0.0, wetness: 0.35,
+    },
+    storm_break: {
+      dir: [-0.40, 0.42, -0.45], col: [0.85, 0.72, 0.52], hemiSky: [0.45, 0.48, 0.55], hemiGround: [0.26, 0.24, 0.20],
+      fogCol: [0.52, 0.52, 0.52], skyZen: [0.30, 0.34, 0.42], skyMid: [0.45, 0.48, 0.54], skyHor: [0.66, 0.62, 0.55],
+      cloudA: [0.28, 0.30, 0.36], cloudB: [0.75, 0.66, 0.50], cloudCov: 0.65,
+      tyndall: 0.85, exposure: 1.02, rainDensity: 0.12, rainOpacity: 0.22, wetness: 0.55,
+    },
+    downpour: {
+      dir: [-0.44, 0.50, -0.40], col: [0.55, 0.57, 0.60], hemiSky: [0.42, 0.46, 0.52], hemiGround: [0.24, 0.22, 0.18],
+      fogCol: [0.48, 0.50, 0.52], skyZen: [0.26, 0.30, 0.38], skyMid: [0.38, 0.42, 0.48], skyHor: [0.52, 0.54, 0.56],
+      cloudA: [0.24, 0.27, 0.33], cloudB: [0.40, 0.43, 0.48], cloudCov: 0.95,
+      tyndall: 0.05, exposure: 0.90, rainDensity: 1.0, rainOpacity: 0.80, wetness: 1.0,
+    },
+    dusk: {
+      dir: [-0.52, 0.24, -0.44], col: [1.15, 0.70, 0.38], hemiSky: [0.55, 0.48, 0.44], hemiGround: [0.30, 0.22, 0.16],
+      fogCol: [0.78, 0.55, 0.36], skyZen: [0.30, 0.34, 0.50], skyMid: [0.72, 0.50, 0.40], skyHor: [0.95, 0.62, 0.35],
+      cloudA: [0.45, 0.36, 0.38], cloudB: [0.95, 0.62, 0.42], cloudCov: 0.45,
+      tyndall: 0.55, exposure: 1.05, rainDensity: 0.0, rainOpacity: 0.0, wetness: 0.10,
+    },
+    dawn: {
+      dir: [0.48, 0.30, -0.42], col: [0.95, 0.78, 0.68], hemiSky: [0.55, 0.58, 0.66], hemiGround: [0.28, 0.24, 0.20],
+      fogCol: [0.72, 0.66, 0.66], skyZen: [0.38, 0.46, 0.62], skyMid: [0.66, 0.62, 0.66], skyHor: [0.92, 0.74, 0.62],
+      cloudA: [0.55, 0.52, 0.56], cloudB: [0.88, 0.72, 0.66], cloudCov: 0.40,
+      tyndall: 0.40, exposure: 1.0, rainDensity: 0.0, rainOpacity: 0.0, wetness: 0.15,
+    },
+    goldmist: {
+      dir: [-0.48, 0.30, -0.42], col: [1.15, 0.72, 0.38], hemiSky: [0.62, 0.50, 0.38], hemiGround: [0.32, 0.24, 0.16],
+      fogCol: [0.80, 0.56, 0.36], skyZen: [0.42, 0.40, 0.44], skyMid: [0.78, 0.56, 0.38], skyHor: [0.96, 0.66, 0.38],
+      cloudA: [0.60, 0.45, 0.34], cloudB: [0.95, 0.66, 0.40], cloudCov: 0.35,
+      tyndall: 0.90, exposure: 1.0, rainDensity: 0.0, rainOpacity: 0.0, wetness: 0.12,
+    },
+    clear: {
+      dir: [-0.46, 0.55, -0.40], col: [1.05, 0.92, 0.75], hemiSky: [0.55, 0.65, 0.80], hemiGround: [0.30, 0.26, 0.20],
+      fogCol: [0.70, 0.72, 0.70], skyZen: [0.28, 0.44, 0.72], skyMid: [0.52, 0.66, 0.82], skyHor: [0.80, 0.82, 0.78],
+      cloudA: [0.90, 0.90, 0.92], cloudB: [0.98, 0.97, 0.94], cloudCov: 0.22,
+      tyndall: 0.15, exposure: 1.0, rainDensity: 0.0, rainOpacity: 0.0, wetness: 0.0,
+    },
+    mist: {
+      dir: [-0.45, 0.45, -0.40], col: [0.75, 0.72, 0.68], hemiSky: [0.60, 0.60, 0.60], hemiGround: [0.30, 0.28, 0.24],
+      fogCol: [0.74, 0.73, 0.70], skyZen: [0.62, 0.63, 0.64], skyMid: [0.70, 0.70, 0.70], skyHor: [0.78, 0.77, 0.74],
+      cloudA: [0.68, 0.68, 0.68], cloudB: [0.76, 0.76, 0.76], cloudCov: 0.60,
+      tyndall: 0.30, exposure: 0.98, rainDensity: 0.0, rainOpacity: 0.0, wetness: 0.20,
+    },
+  };
+  let weatherKey = 'goldmist';
+  let W = WEATHER[weatherKey];
+  let weatherAuto = false;
+  let weatherAutoT = 0;
+  function setWeather(k) {
+    if (WEATHER[k]) weatherKey = k;
+    else weatherKey = 'overcast'; // unknown key -> overcast fallback (registered)
+    W = WEATHER[weatherKey];
+    return weatherKey;
+  }
+  function cycleWeather(step) {
+    let i = WEATHER_ORDER.indexOf(weatherKey);
+    if (i < 0) i = 0;
+    return setWeather(WEATHER_ORDER[(i + (step || 1) + WEATHER_ORDER.length) % WEATHER_ORDER.length]);
+  }
+
+  // ---------------- sky dome (3-layer gradient + 2 cloud layers) ----------------
+  function pushSphere(A, r, lat, lon) {
+    for (let i = 0; i < lat; i++) {
+      const t0 = (i / lat) * Math.PI, t1 = ((i + 1) / lat) * Math.PI;
+      for (let j = 0; j < lon; j++) {
+        const p0 = (j / lon) * Math.PI * 2, p1 = ((j + 1) / lon) * Math.PI * 2;
+        const P = (t, p) => [Math.sin(t) * Math.cos(p) * r, Math.cos(t) * r, Math.sin(t) * Math.sin(p) * r];
+        const q = [P(t0, p0), P(t0, p1), P(t1, p1), P(t1, p0)];
+        for (const k of [0, 1, 2, 0, 2, 3]) {
+          A.pos.push(q[k][0], q[k][1], q[k][2]);
+          A.nor.push(-q[k][0] / r, -q[k][1] / r, -q[k][2] / r);
+          A.col.push(1, 1, 1); A.uv.push(0, 0);
+        }
       }
-      vec3 col = light(n, alb);
-      if (uMode == 4) { // paint sheen
-        vec3 v = normalize(uCamPos - vW);
-        vec3 h = normalize(v + uLightDir);
-        col += uLightC * pow(max(dot(n, h), 0.0), 28.0) * 0.22;
-      }
-      float d = length(uCamPos - vW);
-      float fog = 1.0 - exp(-d * uFogD);
-      col = mix(col, uFogC, clamp(fog, 0.0, 1.0));
-      o = vec4(max(col, vec3(0.0)), 1.0);
-    }`;
-
-  // ---------- sky ----------
-  const SKY_VS = PREC + `
-    layout(location=0) in vec3 aPos;
-    uniform mat4 uVP; uniform mat4 uModel;
-    out vec3 vW;
-    void main(){ vW = aPos; gl_Position = uVP * uModel * vec4(aPos,1.0); }`;
-  const SKY_FS = PREC + NOISE + `
-    uniform vec3 uCamPos, uSunDir;
-    uniform vec3 uHor, uMid, uZen;
-    in vec3 vW; out vec4 o;
-    void main(){
-      vec3 d = normalize(vW - uCamPos);
-      float y = clamp(d.y, -0.05, 1.0);
-      vec3 col = mix(uHor, uMid, smoothstep(0.0, 0.28, y));
-      col = mix(col, uZen, smoothstep(0.22, 0.75, y));
-      float sd = max(dot(d, uSunDir), 0.0);
-      col += vec3(1.0,0.72,0.38) * pow(sd, 600.0) * 14.0;      // disc
-      col += vec3(1.0,0.60,0.28) * pow(sd, 10.0) * 0.35;       // glow
-      float cl = fbm(d.xz / max(d.y, 0.06) * 0.35 + vec2(uCamPos.x*0.001, 0.0));
-      float band = smoothstep(0.02, 0.16, y) * (1.0 - smoothstep(0.5, 0.9, y));
-      col = mix(col, mix(vec3(1.0,0.78,0.55), vec3(0.55,0.42,0.42), cl), band * cl * 0.55);
-      o = vec4(col, 1.0);
-    }`;
-
-  // ---------- water (river) ----------
-  const WATER_FS = PREC + NOISE + `
-    uniform vec3 uCamPos, uLightDir, uSkyC;
-    uniform float uTime;
-    in vec3 vW; in vec3 vN; in vec3 vC; in vec2 vUv;
-    out vec4 o;
-    void main(){
-      vec2 p = vW.xz * 0.35;
-      float f1 = fbm(p * 1.4 - vec2(uTime*0.9, uTime*0.55));
-      float f2 = fbm(p * 3.1 + vec2(-uTime*1.3, uTime*0.8));
-      vec3 deep = vec3(0.07, 0.12, 0.13);
-      vec3 col = mix(deep, vec3(0.16, 0.24, 0.24), f1);
-      float fres = pow(1.0 - max(dot(normalize(uCamPos - vW), vec3(0,1,0)), 0.0), 2.2);
-      col = mix(col, uSkyC, clamp(fres, 0.0, 0.55));
-      col += vec3(1.0,0.85,0.6) * pow(max(f2 - 0.62, 0.0) * 2.6, 2.0) * 0.5; // glitter
-      col += vec3(1.0,0.9,0.75) * max(dot(normalize(vW - uCamPos), uLightDir) * 0.0 + max(dot(vec3(0,1,0), uLightDir),0.0), 0.0) * f2 * 0.06;
-      o = vec4(col, 0.93);
-    }`;
-
-  // ---------- waterfall ----------
-  const FALL_FS = PREC + NOISE + `
-    uniform float uTime;
-    in vec3 vW; in vec3 vN; in vec3 vC; in vec2 vUv;
-    out vec4 o;
-    void main(){
-      float streak = fbm(vec2(vUv.x * 7.0, vUv.y * 2.2 + uTime * 2.6));
-      float streak2 = fbm(vec2(vUv.x * 15.0 + 4.0, vUv.y * 4.0 + uTime * 4.1));
-      float body = 0.55 + 0.45 * streak;
-      vec3 col = mix(vec3(0.62,0.70,0.74), vec3(0.95,0.97,1.0), body * 0.7 + streak2 * 0.3);
-      float foam = smoothstep(0.30, 0.02, vUv.y) ;           // base churn
-      col = mix(col, vec3(1.0), foam * 0.85);
-      float mist = smoothstep(0.94, 1.0, vUv.y);
-      col = mix(col, vec3(0.9,0.93,0.95), mist * 0.5);
-      float edge = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
-      float a = edge * (0.88 + 0.12 * streak2) + foam * 0.2;
-      o = vec4(col, clamp(a, 0.0, 1.0));
-    }`;
-
-  // ---------- dust particles ----------
-  const PART_VS = PREC + `
-    layout(location=0) in vec3 aPos;   // unit quad corner in xy
-    layout(location=4) in vec3 iPos;
-    layout(location=5) in vec4 iData;  // size, rot, fade, seed
-    uniform mat4 uVP; uniform vec3 uCamRight, uCamUp;
-    out vec2 vUv; out float vRot; out float vFade; out float vSeed;
-    void main(){
-      vUv = aPos.xy; vRot = iData.y; vFade = iData.z; vSeed = iData.w;
-      vec3 w = iPos + uCamRight * aPos.x * iData.x + uCamUp * aPos.y * iData.x;
-      gl_Position = uVP * vec4(w, 1.0);
-    }`;
-  const PART_FS = PREC + NOISE + `
-    uniform float uTime;
-    uniform vec3 uDustA, uDustB;
-    in vec2 vUv; in float vRot; in float vFade; in float vSeed;
-    out vec4 o;
-    void main(){
-      float a = vRot + vSeed * 6.28 + uTime * (vSeed - 0.5) * 2.4; // per-particle spin
-      float c = cos(a), s = sin(a);
-      vec2 p = mat2(c, -s, s, c) * (vUv * 2.0);
-      float d = length(p);
-      float n = fbm(p * 1.6 + vSeed * 13.0 + vec2(0.0, -uTime * 0.5));
-      float alpha = smoothstep(1.0, 0.15, d) * (0.30 + 0.70 * n) * vFade;
-      vec3 col = mix(uDustA, uDustB, n);
-      o = vec4(col, alpha * 0.42);
-    }`;
-
-  // ---------- post ----------
-  const POST_VS = PREC + `
-    out vec2 vUv;
-    void main(){
-      vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
-      vUv = p;
-      gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-    }`;
-  const BRIGHT_FS = PREC + `
-    uniform sampler2D uTex; uniform float uThresh;
-    in vec2 vUv; out vec4 o;
-    void main(){
-      vec3 c = texture(uTex, vUv).rgb;
-      float l = dot(c, vec3(0.299,0.587,0.114));
-      o = vec4(c * smoothstep(uThresh, uThresh + 0.5, l), 1.0);
-    }`;
-  const BLUR_FS = PREC + `
-    uniform sampler2D uTex; uniform vec2 uDir;
-    in vec2 vUv; out vec4 o;
-    void main(){
-      vec3 c = texture(uTex, vUv).rgb * 0.227027;
-      vec2 o1 = uDir * 1.3846153846, o2 = uDir * 3.2307692308;
-      c += (texture(uTex, vUv + o1).rgb + texture(uTex, vUv - o1).rgb) * 0.3162162162;
-      c += (texture(uTex, vUv + o2).rgb + texture(uTex, vUv - o2).rgb) * 0.0702702703;
-      o = vec4(c, 1.0);
-    }`;
-  const COMP_FS = PREC + `
-    uniform sampler2D uScene, uBloom;
-    uniform float uBloomI;
-    in vec2 vUv; out vec4 o;
-    vec3 aces(vec3 x){ return clamp(x * (2.51*x + 0.03) / (x * (2.43*x + 0.59) + 0.14), 0.0, 1.0); }
-    void main(){
-      vec3 c = texture(uScene, vUv).rgb + texture(uBloom, vUv).rgb * uBloomI;
-      c = aces(c * 1.05);
-      vec2 q = vUv - 0.5;
-      c *= 1.0 - 0.34 * pow(dot(q, q) * 2.6, 1.2);   // vignette
-      o = vec4(pow(c, vec3(1.0/2.2)), 1.0);
-    }`;
-
-  const progScene = program(SCENE_VS, SCENE_FS);
-  const progSceneI = program(SCENE_INST_VS, SCENE_FS);
-  const progSky = program(SKY_VS, SKY_FS);
-  const progWater = program(SCENE_VS, WATER_FS);
-  const progFall = program(SCENE_VS, FALL_FS);
-  const progPart = program(PART_VS, PART_FS);
-  const progBright = program(POST_VS, BRIGHT_FS);
-  const progBlur = program(POST_VS, BLUR_FS);
-  const progComp = program(POST_VS, COMP_FS);
-
-  // ---------- mesh helper ----------
-  function makeMesh(data, instanced) {
+    }
+  }
+  const skyA = { pos: [], nor: [], col: [], uv: [] };
+  pushSphere(skyA, 600, 12, 24);
+  const progSky = (() => {
+    const vs = PREC + `
+      layout(location=0) in vec3 aPos;
+      uniform mat4 uVP; uniform mat4 uModel;
+      out vec3 vW;
+      void main() { vec4 w = uModel * vec4(aPos, 1.0); vW = w.xyz; gl_Position = uVP * w; }`;
+    const fs = PREC + `
+      in vec3 vW; out vec4 o;
+      uniform vec3 uCam, uZen, uMid, uHor, uClA, uClB, uSunDir, uSunC;
+      uniform float uT, uCov;
+      float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n2(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h21(i), h21(i + vec2(1, 0)), u.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), u.x), u.y); }
+      float fbm2(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * n2(p); p *= 2.03; a *= 0.5; } return s; }
+      void main() {
+        vec3 d = normalize(vW - uCam);
+        float y = clamp(d.y, -0.05, 1.0);
+        vec3 col = mix(uHor, uMid, smoothstep(0.0, 0.18, y));
+        col = mix(col, uZen, smoothstep(0.16, 0.62, y));
+        // sun disc + halo
+        float sd = max(dot(d, normalize(uSunDir)), 0.0);
+        col += uSunC * (pow(sd, 900.0) * 3.0 + pow(sd, 24.0) * 0.35);
+        // two cloud layers: high cirrus band + low cumulus band
+        vec2 cp = d.xz / max(d.y, 0.06) * 0.35;
+        float c1 = fbm2(cp * 1.6 + vec2(uT * 0.010, uT * 0.004));
+        float c2 = fbm2(cp * 3.4 - vec2(uT * 0.016, uT * 0.006) + 7.3);
+        float band1 = smoothstep(1.0 - uCov, 1.0 - uCov + 0.28, c1) * smoothstep(0.02, 0.22, y);
+        float band2 = smoothstep(1.0 - uCov * 0.8, 1.0 - uCov * 0.8 + 0.20, c2) * smoothstep(0.0, 0.10, y);
+        col = mix(col, uClA, band1 * 0.55);
+        col = mix(col, uClB, band2 * 0.75);
+        o = vec4(col, 1.0);
+      }`;
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < nu; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+    return { p, u };
+  })();
+  const skyMesh = (() => {
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
-    const bind = (loc, arr, size) => {
-      if (!arr) return;
+    const mk = (loc, data, n) => {
       const b = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, b);
-      gl.bufferData(gl.ARRAY_BUFFER, arr instanceof Float32Array ? arr : new Float32Array(arr), gl.STATIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 0, 0);
     };
-    bind(0, data.pos, 3); bind(1, data.col, 3); bind(2, data.nor, 3); bind(3, data.uv, 2);
-    let count = 0, type = gl.UNSIGNED_SHORT, indexed = false;
-    if (data.idx && data.idx.length) {
-      const ib = gl.createBuffer();
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-      const big = data.pos.length / 3 > 65535;
-      const arr = big ? (data.idx instanceof Uint32Array ? data.idx : new Uint32Array(data.idx))
-        : (data.idx instanceof Uint16Array ? data.idx : new Uint16Array(data.idx));
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, arr, gl.STATIC_DRAW);
-      count = arr.length; type = big ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT; indexed = true;
-    } else count = data.pos.length / 3;
+    mk(0, skyA.pos, 3); mk(1, skyA.nor, 3); mk(2, skyA.col, 3); mk(3, skyA.uv, 2);
     gl.bindVertexArray(null);
-    return { vao, count, type, indexed, instanced: !!instanced };
-  }
-  function makeInstanced(data, max) {
-    const mesh = makeMesh(data, true);
-    gl.bindVertexArray(mesh.vao);
-    const mk = (loc, size) => {
-      const b = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, b);
-      gl.bufferData(gl.ARRAY_BUFFER, max * size * 4, gl.DYNAMIC_DRAW);
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
-      gl.vertexAttribDivisor(loc, 1);
-      return b;
-    };
-    const bA = mk(4, 3), bB = mk(5, 4), bC = mk(6, 3);
-    gl.bindVertexArray(null);
-    return {
-      vao: mesh.vao, count: mesh.count, type: mesh.type, n: 0, max,
-      A: new Float32Array(max * 3), B: new Float32Array(max * 4), C: new Float32Array(max * 3),
-      bufs: [bA, bB, bC],
-      upload(count) {
-        this.n = Math.min(count, max);
-        if (this.n <= 0) return;
-        gl.bindBuffer(gl.ARRAY_BUFFER, bA); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.A.subarray(0, this.n * 3));
-        gl.bindBuffer(gl.ARRAY_BUFFER, bB); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.B.subarray(0, this.n * 4));
-        gl.bindBuffer(gl.ARRAY_BUFFER, bC); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.C.subarray(0, this.n * 3));
-      },
-    };
-  }
+    return { vao, count: skyA.pos.length / 3 };
+  })();
 
-  // ---------- geometry primitives (merge-friendly) ----------
-  function pushBox(A, w, h, d, cx, cy, cz, col, rot) {
+  // ---------------- geometry infra ----------------
+  function newA() { return { pos: [], nor: [], col: [], uv: [] }; }
+  function pushBox(A, w, h, d, cx, cy, cz, col) {
     const x = w / 2, y = h / 2, z = d / 2;
-    const P = [[-x,-y,-z],[x,-y,-z],[x,y,-z],[-x,y,-z],[-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z]];
-    const N = [[0,0,-1],[0,0,-1],[0,0,-1],[0,0,-1],[0,0,1],[0,0,1],[0,0,1],[0,0,1]];
-    const F = [[0,1,2,3,4],[4,5,6,7,8]]; // placeholder (replaced below)
-    const faces = [
-      [0,3,2,1,[0,0,-1]], [4,5,6,7,[0,0,1]], [0,4,7,3,[-1,0,0]],
-      [5,1,2,6,[1,0,0]], [3,7,6,2,[0,1,0]], [0,1,5,4,[0,-1,0]],
+    const P = [
+      [-x,-y,-z],[x,-y,-z],[x,y,-z],[-x,y,-z],
+      [-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z],
     ];
-    const base = A.pos.length / 3;
-    for (const f of faces) {
-      const n = f[4];
-      const nn = rot ? rotN(rot, n) : n;
-      for (const vi of [f[0], f[1], f[2], f[0], f[2], f[3]]) {
-        const p = P[vi];
-        let q = p;
-        if (rot) q = rotV(rot, p);
-        A.pos.push(q[0] + cx, q[1] + cy, q[2] + cz);
-        A.nor.push(nn[0], nn[1], nn[2]);
+    const F = [
+      [[0,1,2,3],[0,0,-1]], [[5,4,7,6],[0,0,1]], [[4,0,3,7],[-1,0,0]],
+      [[1,5,6,2],[1,0,0]], [[3,2,6,7],[0,1,0]], [[4,5,1,0],[0,-1,0]],
+    ];
+    for (const [q, n] of F) {
+      for (const vi of [q[0], q[1], q[2], q[0], q[2], q[3]]) {
+        A.pos.push(P[vi][0]+cx, P[vi][1]+cy, P[vi][2]+cz);
+        A.nor.push(n[0], n[1], n[2]);
         A.col.push(col[0], col[1], col[2]);
-        A.uv.push(0, 0);
+        A.uv.push((P[vi][0]+x)/w, (P[vi][2]+z)/d);
       }
     }
-    return base;
   }
-  function rotN(rot, n) { return rotV(rot, n); }
-  function rotV(rot, v) { return [v[0], v[1], v[2]]; } // prims pre-rotated by caller via matrix; keep identity
+  // battered box: top face scaled inward by taper (stone abutments)
+  function pushTrapBox(A, w, h, d, cx, cy, cz, col, taper) {
+    const x0 = w/2, z0 = d/2, x1 = x0 - taper, z1 = z0 - taper, y = h/2;
+    const P = [
+      [-x0,-y,-z0],[x0,-y,-z0],[x0,-y,z0],[-x0,-y,z0],
+      [-x1,y,-z1],[x1,y,-z1],[x1,y,z1],[-x1,y,z1],
+    ];
+    const F = [
+      [[0,1,2,3],[0,-1,0]], [[4,7,6,5],[0,1,0]], [[0,4,5,1],[0,0,-1]],
+      [[2,6,7,3],[0,0,1]], [[1,5,6,2],[1,0,0]], [[3,7,4,0],[-1,0,0]],
+    ];
+    for (const [q, n] of F) {
+      for (const vi of [q[0], q[1], q[2], q[0], q[2], q[3]]) {
+        A.pos.push(P[vi][0]+cx, P[vi][1]+cy, P[vi][2]+cz);
+        A.nor.push(n[0], n[1], n[2]);
+        A.col.push(col[0], col[1], col[2]);
+        A.uv.push((P[vi][0]+x0)/w, (P[vi][2]+z0)/d);
+      }
+    }
+  }
   function pushCyl(A, r, h, seg, cx, cy, cz, col, axis) {
-    // axis: 'y' | 'x' | 'z'
-    const base = A.pos.length / 3;
     const ax = axis === 'x' ? 0 : axis === 'z' ? 2 : 1;
     const pt = (c, t, yoff) => {
-      // c = radial dir in plane perpendicular to axis; t = along-axis -r..r
       const v = [0, 0, 0];
       if (ax === 0) { v[0] = t; v[1] = c[0] * r + yoff; v[2] = c[1] * r; }
       else if (ax === 2) { v[0] = c[0] * r; v[1] = c[1] * r + yoff; v[2] = t; }
@@ -444,56 +490,47 @@
       return v;
     };
     const nrm = (c) => { const w = [0, 0, 0]; if (ax === 0) { w[1] = c[0]; w[2] = c[1]; } else if (ax === 2) { w[0] = c[0]; w[1] = c[1]; } else { w[0] = c[0]; w[2] = c[1]; } return w; };
-    const h2 = h / 2;
+    const h2l = h / 2;
     for (let i = 0; i < seg; i++) {
       const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
       const c0 = [Math.cos(a0), Math.sin(a0)], c1 = [Math.cos(a1), Math.sin(a1)];
-      const quad = [
-        [pt(c0, -h2, 0), pt(c1, -h2, 0), pt(c1, h2, 0), pt(c0, h2, 0)],
-      ];
-      // side quads (two tris)
-      const q = quad[0];
+      const q = [pt(c0, -h2l, 0), pt(c1, -h2l, 0), pt(c1, h2l, 0), pt(c0, h2l, 0)];
       const ns = [nrm(c0), nrm(c1), nrm(c1), nrm(c0)];
       const order = [0, 1, 2, 0, 2, 3];
       for (let k = 0; k < 6; k++) {
         const vi = order[k];
-        A.pos.push(q[vi][0] + cx, q[vi][1] + cy, q[vi][2] + cz);
+        A.pos.push(q[vi][0]+cx, q[vi][1]+cy, q[vi][2]+cz);
         A.nor.push(ns[vi][0], ns[vi][1], ns[vi][2]);
         A.col.push(col[0], col[1], col[2]);
         A.uv.push(0, 0);
       }
     }
-    // caps
     for (const sgn of [-1, 1]) {
-        const n = [0, 0, 0]; n[ax] = sgn;
-        const ring = [pt([0, 0], sgn * h2, 0)];
-        for (let j = 0; j <= seg; j++) {
-          const a = (j / seg) * Math.PI * 2;
-          const c = [Math.cos(a), Math.sin(a)];
-          const p = pt(c, sgn * h2, 0);
-          ring.push(p);
-        }
-        for (let j = 1; j < ring.length - 1; j++) {
-          for (const vi of [0, j, j + 1]) {
-            A.pos.push(ring[vi][0] + cx, ring[vi][1] + cy, ring[vi][2] + cz);
-            A.nor.push(n[0], n[1], n[2]);
-            A.col.push(col[0], col[1], col[2]);
-            A.uv.push(0, 0);
-          }
+      const n = [0, 0, 0]; n[ax] = sgn;
+      const ring = [pt([0, 0], sgn * h2l, 0)];
+      for (let j = 0; j <= seg; j++) {
+        const a = (j / seg) * Math.PI * 2;
+        ring.push(pt([Math.cos(a), Math.sin(a)], sgn * h2l, 0));
+      }
+      for (let j = 1; j < ring.length - 1; j++) {
+        for (const vi of [0, j, j + 1]) {
+          A.pos.push(ring[vi][0]+cx, ring[vi][1]+cy, ring[vi][2]+cz);
+          A.nor.push(n[0], n[1], n[2]);
+          A.col.push(col[0], col[1], col[2]);
+          A.uv.push(0, 0);
         }
       }
-    return base;
+    }
   }
   function pushCone(A, r0, r1, h, seg, cx, cy, cz, col) {
-    const base = A.pos.length / 3;
     for (let i = 0; i < seg; i++) {
       const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
       const p0 = [Math.cos(a0) * r0, 0, Math.sin(a0) * r0];
       const p1 = [Math.cos(a1) * r0, 0, Math.sin(a1) * r0];
       const q0 = [Math.cos(a0) * r1, h, Math.sin(a0) * r1];
       const q1 = [Math.cos(a1) * r1, h, Math.sin(a1) * r1];
-      const n0 = norm3([Math.cos(a0), (r0 - r1) / h, Math.sin(a0)]);
-      const n1 = norm3([Math.cos(a1), (r0 - r1) / h, Math.sin(a1)]);
+      const n0 = v3.nrm([Math.cos(a0), (r0 - r1) / h, Math.sin(a0)]);
+      const n1 = v3.nrm([Math.cos(a1), (r0 - r1) / h, Math.sin(a1)]);
       const tris = [[[p0, n0], [p1, n1], [q1, n1]], [[p0, n0], [q1, n1], [q0, n0]]];
       for (const t of tris) for (const v of t) {
         A.pos.push(v[0][0] + cx, v[0][1] + cy, v[0][2] + cz);
@@ -502,775 +539,1951 @@
         A.uv.push(0, 0);
       }
     }
+  }
+  function pushQuad(A, verts, nor, col, uvs) {
+    for (let k = 0; k < verts.length; k++) {
+      A.pos.push(verts[k][0], verts[k][1], verts[k][2]);
+      A.nor.push(nor[0], nor[1], nor[2]);
+      A.col.push(col[0], col[1], col[2]);
+      A.uv.push(uvs[k][0], uvs[k][1]);
+    }
+  }
+  function makeMesh(data) {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const mk = (loc, arr, n) => {
+      if (!arr.length) return;
+      const b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(arr), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 0, 0);
+    };
+    mk(0, data.pos, 3); mk(1, data.col, 3); mk(2, data.nor, 3); mk(3, data.uv, 2);
+    const count = data.pos.length / 3;
+    gl.bindVertexArray(null);
+    return { vao, count };
+  }
+  function makeInstanced(data, max) {
+    const mesh = data.vao ? data : makeMesh(data); // accept raw arrays or a built mesh
+    const A = new Float32Array(max * 3), B = new Float32Array(max * 4), C = new Float32Array(max * 3);
+    const bufs = [];
+    gl.bindVertexArray(mesh.vao);
+    for (const [loc, arr, n] of [[4, A, 3], [5, B, 4], [6, C, 3]]) {
+      const b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, arr.byteLength, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(loc, 1);
+      bufs.push({ loc, b, arr, n });
+    }
+    gl.bindVertexArray(null);
+    return {
+      vao: mesh.vao, count: mesh.count, n: 0, max,
+      A, B, C, bufs,
+      upload(count) {
+        this.n = count;
+        for (const f of bufs) {
+          gl.bindVertexArray(mesh.vao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, f.b);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, f.arr.subarray(0, count * f.n));
+        }
+        gl.bindVertexArray(null);
+      },
+    };
+  }
+
+  // ---------------- road spline (3D Catmull-Rom) ----------------
+  const CTRL = [
+    [0, 0.5, -120], [-6, 1.2, -95], [4, 2.0, -70], [10, 3.4, -48], [6, 5.2, -26],
+    [-4, 7.5, -6], [-10, 9.5, 16], [-4, 11.5, 40], [6, 12.5, 64], [14, 11.0, 88],
+    [10, 9.0, 112], [0, 7.0, 136],
+  ];
+  const LUTN = 400;
+  const roadLUT = [];
+  (function () {
+    const cr = (p0, p1, p2, p3, t) => {
+      const t2 = t * t, t3 = t2 * t;
+      return 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+    };
+    const n = CTRL.length;
+    let acc = 0;
+    let prev = null;
+    for (let i = 0; i < LUTN; i++) {
+      const u = (i / (LUTN - 1)) * (n - 1);
+      const si = clamp(Math.floor(u), 0, n - 2);
+      const t = u - si;
+      const p0 = CTRL[Math.max(si - 1, 0)], p1 = CTRL[si], p2 = CTRL[si + 1], p3 = CTRL[Math.min(si + 2, n - 1)];
+      const pt = [cr(p0[0], p1[0], p2[0], p3[0], t), cr(p0[1], p1[1], p2[1], p3[1], t), cr(p0[2], p1[2], p2[2], p3[2], t)];
+      if (prev) acc += Math.hypot(pt[0]-prev[0], pt[1]-prev[1], pt[2]-prev[2]);
+      roadLUT.push({ p: pt, s: acc });
+      prev = pt;
+    }
+  })();
+  const ROAD_LEN = roadLUT[LUTN - 1].s;
+  function roadAt(s) {
+    const u = clamp(s, 0, ROAD_LEN);
+    let lo = 0, hi = LUTN - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (roadLUT[mid].s <= u) lo = mid; else hi = mid; }
+    const a = roadLUT[lo], b = roadLUT[hi];
+    const t = (u - a.s) / Math.max(b.s - a.s, 1e-6);
+    return v3.lerp(a.p, b.p, t);
+  }
+  function roadTan(s) {
+    const a = roadAt(Math.max(s - 0.6, 0)), b = roadAt(Math.min(s + 0.6, ROAD_LEN));
+    return v3.nrm(v3.sub(b, a));
+  }
+  function roadRight(s) {
+    const t = roadTan(s);
+    return v3.nrm(v3.cross([0, 1, 0], t));
+  }
+  // curvature (signed, horizontal) for banking
+  function roadBank(s) {
+    const t0 = roadTan(Math.max(s - 3, 0)), t1 = roadTan(Math.min(s + 3, ROAD_LEN));
+    const cross = t0[0] * t1[2] - t0[2] * t1[1];
+    return clamp(cross * 2.2, -0.30, 0.30);
+  }
+  // bridge gully: perpendicular ravine under bridge span
+  const BR_S = 100.0, BR_HALF = 9.0;
+  function distToRoad(x, z) {
+    let best = 1e9;
+    for (let i = 0; i < LUTN; i += 4) {
+      const p = roadLUT[i].p;
+      const d = Math.hypot(x - p[0], z - p[2]);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  // ---------------- terrain ----------------
+  function terrainH(x, z) {
+    let h = 1.6 + 5.5 * fbm(x * 0.016 + 9, z * 0.016, 4) + 1.8 * vn(x * 0.05, z * 0.05);
+    // west rock cliff
+    h += 26 * sstep(-95, -150, x) * (0.85 + 0.3 * vn(x * 0.03, z * 0.03));
+    // east plateau (waterfall cliff)
+    h += 25 * sstep(20, 26.5, x) * sstep(92, 85, z) * sstep(36, 43, z) * (0.9 + 0.25 * vn(x * 0.04 + 5, z * 0.04));
+    // north snow peaks
+    h += (58 + 34 * vn3(x * 0.028 + 3, 0, z * 0.028)) * sstep(116, 170, z);
+    // river carve (east)
+    const rp = [[26, 56], [34, 48], [44, 40], [52, 24], [58, 4], [62, -20], [64, -48]];
+    let dr = 1e9;
+    for (let i = 0; i < rp.length - 1; i++) {
+      const ax = rp[i][0], az = rp[i][1], bx = rp[i+1][0], bz = rp[i+1][1];
+      const vx = bx - ax, vz = bz - az;
+      const t = clamp(((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz), 0, 1);
+      dr = Math.min(dr, Math.hypot(x - ax - vx * t, z - az - vz * t));
+    }
+    const gorgeZ = sstep(28, 46, z);
+    h -= sstep(13, 5, dr) * (10.5 + 26 * gorgeZ);
+    // road corridor carve
+    const dRoad = distToRoad(x, z);
+    const sNear = (function () {
+      let bi = 0, bd = 1e9;
+      for (let i = 0; i < LUTN; i += 2) {
+        const p = roadLUT[i].p;
+        const d = Math.hypot(x - p[0], z - p[2]);
+        if (d < bd) { bd = d; bi = i; }
+      }
+      return roadLUT[bi].s;
+    })();
+    const roadY = roadAt(sNear)[1];
+    h = lerp(h, roadY - 0.12, sstep(9, 3.4, dRoad));
+    // bridge gully: ravine bowl under the span (road ribbon stays at deck height)
+    const bp = roadAt(BR_S);
+    const bd = Math.hypot(x - bp[0], z - bp[2]);
+    h -= 7.5 * sstep(BR_HALF + 5, BR_HALF - 1, bd);
+    return h;
+  }
+  const terrA = newA();
+  (function () {
+    const N = 150, X0 = -170, X1 = 170, Z0 = -150, Z1 = 195;
+    const H = new Float32Array((N + 1) * (N + 1));
+    for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+      H[j * (N + 1) + i] = terrainH(lerp(X0, X1, i / N), lerp(Z0, Z1, j / N));
+    }
+    const at = (i, j) => H[j * (N + 1) + i];
+    const nrmAt = (i, j) => {
+      const ii = clamp(i, 0, N), jj = clamp(j, 0, N);
+      const dx = (X1 - X0) / N, dz = (Z1 - Z0) / N;
+      const hx = at(clamp(i + 1, 0, N), jj) - at(clamp(i - 1, 0, N), jj);
+      const hz = at(ii, clamp(j + 1, 0, N)) - at(ii, clamp(j - 1, 0, N));
+      const n = v3.nrm([-hx / (2 * dx), 1, -hz / (2 * dz)]);
+      return n;
+    };
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const x0 = lerp(X0, X1, i / N), x1 = lerp(X0, X1, (i + 1) / N);
+      const z0 = lerp(Z0, Z1, j / N), z1 = lerp(Z0, Z1, (j + 1) / N);
+      const q = [[x0, at(i, j), z0], [x1, at(i + 1, j), z0], [x1, at(i + 1, j + 1), z1], [x0, at(i, j + 1), z1]];
+      const qs = [nrmAt(i, j), nrmAt(i + 1, j), nrmAt(i + 1, j + 1), nrmAt(i, j + 1)];
+      for (const k of [0, 1, 2, 0, 2, 3]) {
+        const v = q[k];
+        terrA.pos.push(v[0], v[1], v[2]);
+        terrA.col.push(1, 1, 1);
+        terrA.nor.push(qs[k][0], qs[k][1], qs[k][2]);
+        terrA.uv.push((v[0] - X0) / 30, (v[2] - Z0) / 30);
+      }
+    }
+  })();
+  const terrMesh = makeMesh(terrA);
+
+  // transform helper: push primitive already transformed by M
+  function pushXF(A, Mx, prim) {
+    const base = A.pos.length / 3;
+    const nb = prim.pos.length / 3;
+    for (let i = 0; i < nb; i++) {
+      const x = prim.pos[i*3], y = prim.pos[i*3+1], z = prim.pos[i*3+2];
+      const px = Mx[0]*x + Mx[4]*y + Mx[8]*z + Mx[12];
+      const py = Mx[1]*x + Mx[5]*y + Mx[9]*z + Mx[13];
+      const pz = Mx[2]*x + Mx[6]*y + Mx[10]*z + Mx[14];
+      const nx = prim.nor[i*3], ny = prim.nor[i*3+1], nz = prim.nor[i*3+2];
+      const qx = Mx[0]*nx + Mx[4]*ny + Mx[8]*nz;
+      const qy = Mx[1]*nx + Mx[5]*ny + Mx[9]*nz;
+      const qz = Mx[2]*nx + Mx[6]*ny + Mx[10]*nz;
+      const l = Math.hypot(qx, qy, qz) || 1;
+      A.pos.push(px, py, pz);
+      A.nor.push(qx/l, qy/l, qz/l);
+      A.col.push(prim.col[i*3], prim.col[i*3+1], prim.col[i*3+2]);
+      A.uv.push(prim.uv[i*2], prim.uv[i*2+1]);
+    }
     return base;
   }
+
+  // ---------------- road ribbon with banked cross-section ----------------
+  const roadA = newA();
+  (function () {
+    const DS = 1.5;
+    const secs = [-2.6, -1.3, 0, 1.3, 2.6];
+    for (let s = 0; s + DS <= ROAD_LEN; s += DS) {
+      const a = roadAt(s), b = roadAt(s + DS);
+      const bankA = roadBank(s), bankB = roadBank(s + DS);
+      const rA = roadRight(s), rB = roadRight(s + DS);
+      const tA = roadTan(s), tB = roadTan(s + DS);
+      const upA = v3.nrm(v3.cross(rA, tA)), upB = v3.nrm(v3.cross(rB, tB));
+      const sec = (p, r, up, bank) => secs.map((rr) => {
+        const u = bank * rr + 0.09 * (1 - (rr / 2.6) * (rr / 2.6));
+        return v3.add(v3.add(p, v3.scl(r, rr)), v3.scl(up, u));
+      });
+      const sa = sec(a, rA, upA, bankA), sb = sec(b, rB, upB, bankB);
+      for (let q = 0; q < 4; q++) {
+        const v = [sa[q], sa[q+1], sb[q+1], sa[q], sb[q+1], sb[q]];
+        const uvq = [[s/5, secs[q]/5+0.5], [s/5, secs[q+1]/5+0.5], [(s+DS)/5, secs[q+1]/5+0.5]];
+        const nor = v3.nrm(v3.cross(v3.sub(v[1], v[0]), v3.sub(v[2], v[0])));
+        for (let k = 0; k < 6; k++) {
+          roadA.pos.push(v[k][0], v[k][1], v[k][2]);
+          roadA.nor.push(nor[0], nor[1], nor[2]);
+          roadA.col.push(1, 1, 1);
+          roadA.uv.push(uvq[k < 3 ? k : k - 3][0], uvq[k < 3 ? k : k - 3][1]);
+        }
+      }
+    }
+  })();
+  const roadMesh = makeMesh(roadA);
+
+  // cross-seam slabs + expansion joints (stone/metal strips across road)
+  const slabA = newA();
+  (function () {
+    const put = (s, col, w, d, h) => {
+      const p = roadAt(s), r = roadRight(s), t = roadTan(s);
+      const up = v3.nrm(v3.cross(r, t));
+      const yaw = Math.atan2(t[0], t[2]);
+      const Mx = M.mul(M.trs(p[0], p[1] + h / 2 + 0.02, p[2]), M.rotY(yaw));
+      const tmp = newA();
+      pushBox(tmp, w, h, d, 0, 0, 0, col);
+      pushXF(slabA, Mx, tmp);
+    };
+    for (let s = 3; s < ROAD_LEN; s += 7) put(s, [0.52, 0.50, 0.46], 5.4, 0.5, 0.12);
+    put(BR_S - BR_HALF, [0.16, 0.15, 0.15], 5.4, 0.28, 0.14);
+    put(BR_S + BR_HALF, [0.16, 0.15, 0.15], 5.4, 0.28, 0.14);
+  })();
+  const slabMesh = makeMesh(slabA);
+
+  // ---------------- bridge kit (battered abutments + coping + wing walls + rails + lanterns) ----------------
+  const stoneA = newA(), railA = newA(), lampA = newA();
+  (function () {
+    const yawAt = (s) => { const t = roadTan(s); return Math.atan2(t[0], t[2]); };
+    const frame = (s) => {
+      const p = roadAt(s), r = roadRight(s), t = roadTan(s);
+      return { p, r, t, M: M.mul(M.trs(p[0], p[1], p[2]), M.rotY(yawAt(s))) };
+    };
+    const put = (A, Mx, w, h, d, ox, oy, oz, col, trap) => {
+      const tmp = newA();
+      if (trap) pushTrapBox(tmp, w, h, d, 0, 0, 0, col, trap);
+      else pushBox(tmp, w, h, d, 0, 0, 0, col);
+      pushXF(A, M.mul(Mx, M.trs(ox, oy, oz)), tmp);
+    };
+    for (const end of [-1, 1]) {
+      const s = BR_S + end * BR_HALF;
+      const F = frame(s);
+      // battered abutment + coping
+      put(stoneA, F.M, 6.2, 5.0, 2.0, 0, -2.4, 0, [0.55, 0.50, 0.44], 0.55);
+      put(stoneA, F.M, 6.5, 0.4, 2.4, 0, 0.15, 0, [0.62, 0.58, 0.52], 0);
+      // wing walls buried into banks
+      put(stoneA, F.M, 3.6, 2.4, 0.8, -3.6, -1.2, end * 1.6, [0.50, 0.46, 0.40], 0.3);
+      put(stoneA, F.M, 3.6, 2.4, 0.8, 3.6, -1.2, end * 1.6, [0.50, 0.46, 0.40], 0.3);
+      // lantern bollards at deck corners
+      for (const side of [-1, 1]) {
+        put(railA, F.M, 0.16, 1.3, 0.16, side * 2.7, 0.75, 0, [0.30, 0.22, 0.16], 0);
+        put(lampA, F.M, 0.30, 0.34, 0.30, side * 2.7, 1.55, 0, [5.5, 3.6, 1.6], 0);
+      }
+    }
+    // three-layer railing stacks along the span
+    for (const side of [-1, 1]) {
+      for (let s = BR_S - BR_HALF + 1; s <= BR_S + BR_HALF - 1; s += 2) {
+        const F = frame(s);
+        put(railA, F.M, 0.14, 1.1, 0.14, side * 2.55, 0.6, 0, [0.34, 0.25, 0.17], 0);
+      }
+      for (const h of [0.45, 0.75, 1.05]) {
+        for (let s = BR_S - BR_HALF; s < BR_S + BR_HALF; s += 2) {
+          const F = frame(s), F2 = frame(Math.min(s + 2, BR_S + BR_HALF));
+          const a = v3.add(v3.add(F.p, v3.scl(F.r, side * 2.55)), [0, h, 0]);
+          const b = v3.add(v3.add(F2.p, v3.scl(F2.r, side * 2.55)), [0, h, 0]);
+          const mid = v3.scl(v3.add(a, b), 0.5);
+          const len = v3.len(v3.sub(b, a));
+          const yaw = Math.atan2(b[0] - a[0], b[2] - a[2]);
+          const tmp = newA();
+          pushBox(tmp, 0.10, 0.12, len, 0, 0, 0, [0.38, 0.28, 0.18]);
+          pushXF(railA, M.mul(M.trs(mid[0], mid[1], mid[2]), M.rotY(yaw)), tmp);
+        }
+      }
+    }
+  })();
+  const stoneMesh = makeMesh(stoneA);
+  const railMesh = makeMesh(railA);
+  const lampMesh = makeMesh(lampA);
+
+  // cliff slabs on west escarpment (strata-banded tilted slabs)
+  const slabRockA = newA();
+  (function () {
+    const rr = makeRand(5150);
+    for (let i = 0; i < 6; i++) {
+      const x = -118 - rr() * 30, z = -60 + rr() * 140, y = 8 + rr() * 14;
+      const tmp = newA();
+      pushBox(tmp, 14 + rr() * 10, 2.2 + rr() * 2, 8 + rr() * 6, 0, 0, 0, [0.52, 0.47, 0.40]);
+      const Mx = M.mul(M.trs(x, y, z), M.mul(M.rotZ(0.5 + rr() * 0.5), M.rotY(rr() * 3)));
+      pushXF(slabRockA, Mx, tmp);
+    }
+  })();
+  const cliffMesh = makeMesh(slabRockA);
+
+  // curb gravel instances
+  const curbA = newA();
+  pushCyl(curbA, 0.22, 0.26, 6, 0, 0.1, 0, [1, 1, 1], 'y');
+  const curbPos = [];
+  (function () {
+    const rr = makeRand(6060);
+    for (let s = 2; s < ROAD_LEN; s += 3) {
+      for (const side of [-1, 1]) {
+        if (rr() < 0.45) continue;
+        const p = roadAt(s), r = roadRight(s);
+        const off = side * (2.95 + rr() * 0.3);
+        curbPos.push([p[0] + r[0] * off, p[1] + 0.02, p[2] + r[2] * off, 0.6 + rr() * 0.8, rr() * 6.28]);
+      }
+    }
+  })();
+
   function pushBlob(A, r, seed, disp, col, seg, rings) {
-    const base = A.pos.length / 3;
     const rr = makeRand(seed);
     const offs = [];
     for (let i = 0; i < 24; i++) offs.push(rr());
     const P = (la, lo) => {
       const x = Math.cos(la) * Math.cos(lo), y = Math.sin(la), z = Math.cos(la) * Math.sin(lo);
-      const d = 1 + disp * (vn3(x * 2.2 + seed, z * 2.2 + y) - 0.5) * 2;
+      const d = 1 + disp * (vn3(x * 2.2 + seed, y * 2.2, z * 2.2) - 0.5) * 2;
       return [x * r * d, y * r * d * 0.82, z * r * d];
     };
-    for (let ri = 0; ri < rings; ri++) {
-      for (let si = 0; si < seg; si++) {
-        const la0 = -Math.PI / 2 + (ri / rings) * Math.PI, la1 = -Math.PI / 2 + ((ri + 1) / rings) * Math.PI;
-        const lo0 = (si / seg) * Math.PI * 2, lo1 = ((si + 1) / seg) * Math.PI * 2;
-        const vs = [[P(la0, lo0), la0, lo0], [P(la1, lo0), la1, lo0], [P(la1, lo1), la1, lo1], [P(la0, lo1), la0, lo1]];
-        const nrm = (p) => norm3(p);
+    for (let i = 0; i < rings; i++) {
+      const t0 = (i / rings) * Math.PI - Math.PI / 2, t1 = ((i + 1) / rings) * Math.PI - Math.PI / 2;
+      for (let j = 0; j < seg; j++) {
+        const p0 = (j / seg) * Math.PI * 2, p1 = ((j + 1) / seg) * Math.PI * 2;
+        const q = [P(t0, p0), P(t0, p1), P(t1, p1), P(t1, p0)];
         for (const k of [0, 1, 2, 0, 2, 3]) {
-          const p = vs[k][0];
-          A.pos.push(p[0], p[1], p[2]);
-          const n = nrm(p);
+          const v = q[k];
+          const n = v3.nrm(v);
+          A.pos.push(v[0], v[1], v[2]);
           A.nor.push(n[0], n[1], n[2]);
           A.col.push(col[0], col[1], col[2]);
-          A.uv.push(0, 0);
+          A.uv.push((Math.atan2(v[2], v[0]) / 6.28 + 0.5), (t0 + t1) * 2);
         }
       }
     }
-    return base;
   }
-  const newA = () => ({ pos: [], nor: [], col: [], uv: [], idx: [] });
-  function quadGrid(A, nx, nz, x0, x1, z0, z1, yFn, colFn, uvFn) {
-    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-      const ua = i / nx, ub = (i + 1) / nx, uc = j / nz, ud = (j + 1) / nz;
-      const X = (u) => lerp(x0, x1, u), Z = (v) => lerp(z0, z1, v);
-      const corners = [[ua, uc], [ua, ud], [ub, ud], [ub, uc]];
-      for (const k of [0, 1, 2, 0, 2, 3]) {
-        const [u, v] = corners[k];
-        const x = X(u), z = Z(v);
-        A.pos.push(x, yFn(x, z), z);
-        const e = 0.9;
-        const n = norm3([yFn(x - e, z) - yFn(x + e, z), 2 * e, yFn(x, z - e) - yFn(x, z + e)]);
-        A.nor.push(n[0], n[1], n[2]);
-        const c = colFn ? colFn(x, z) : [1, 1, 1];
-        A.col.push(c[0], c[1], c[2]);
-        const uv = uvFn ? uvFn(u, v) : [0, 0];
-        A.uv.push(uv[0], uv[1]);
-      }
+  // alpha cross-card mesh (two intersecting quads, base at y=0)
+  function crossCardMesh(h, w) {
+    const A = newA();
+    const quad = (ax, az) => {
+      const v = [
+        [-w/2, 0, 0], [w/2, 0, 0], [w/2, h, 0], [-w/2, h, 0],
+      ].map((p) => [p[0] * ax[0] + p[2] * az[0], p[1], p[0] * ax[1] + p[2] * az[1]]);
+      const n = v3.nrm(v3.cross(v3.sub(v[1], v[0]), v3.sub(v[3], v[0])));
+      pushQuad(A, [v[0], v[1], v[2], v[0], v[2], v[3]], n, [1, 1, 1], [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]);
+    };
+    quad([1, 0], [0, 1]);
+    quad([0, 1], [1, 0]);
+    return makeMesh(A);
+  }
+  // broadleaf trunk: main + two forked branches
+  const trunkA = newA();
+  pushCyl(trunkA, 0.16, 3.4, 6, 0, 1.7, 0, [0.42, 0.32, 0.24], 'y');
+  (function () {
+    const tmp = newA();
+    pushCyl(tmp, 0.08, 1.6, 5, 0, 0.8, 0, [0.42, 0.32, 0.24], 'y');
+    pushXF(trunkA, M.mul(M.trs(0.1, 2.6, 0), M.rotZ(-0.7)), tmp);
+    pushXF(trunkA, M.mul(M.trs(-0.1, 2.9, 0.1), M.rotZ(0.6)), tmp);
+  })();
+  const trunkMesh = makeMesh(trunkA);
+  const canopyMesh = crossCardMesh(5.4, 4.8);
+  // pine trunk with fork
+  const pineTrunkA = newA();
+  pushCyl(pineTrunkA, 0.14, 4.6, 6, 0, 2.3, 0, [0.30, 0.22, 0.16], 'y');
+  (function () {
+    const tmp = newA();
+    pushCyl(tmp, 0.06, 1.2, 5, 0, 0.6, 0, [0.30, 0.22, 0.16], 'y');
+    pushXF(pineTrunkA, M.mul(M.trs(0.3, 2.2, 0), M.rotZ(-0.8)), tmp);
+    pushXF(pineTrunkA, M.mul(M.trs(-0.3, 2.7, 0), M.rotZ(0.8)), tmp);
+  })();
+  const pineTrunkMesh = makeMesh(pineTrunkA);
+  // pine canopy: three stacked card tiers (layered alpha cards)
+  const pineCanopyMesh = (() => {
+    const A = newA();
+    const tiers = [[2.6, 2.2], [2.0, 1.8], [1.3, 1.5]];
+    for (const [w, h] of tiers) {
+      const y0 = 1.5 + (2.6 - w) * 0.9;
+      const card = (ax, az) => {
+        const v = [[-w/2, 0, 0], [w/2, 0, 0], [w/2, h, 0], [-w/2, h, 0]]
+          .map((p) => [p[0] * ax[0] + p[2] * az[0], y0 + p[1], p[0] * ax[1] + p[2] * az[1]]);
+        const n = v3.nrm(v3.cross(v3.sub(v[1], v[0]), v3.sub(v[3], v[0])));
+        pushQuad(A, [v[0], v[1], v[2], v[0], v[2], v[3]], n, [1, 1, 1], [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]);
+      };
+      card([1, 0], [0, 1]); card([0, 1], [1, 0]);
     }
-  }
+    return makeMesh(A);
+  })();
+  const fernMesh = crossCardMesh(0.55, 0.6);
+  const flowerMesh = crossCardMesh(0.4, 0.5);
+  const shrubMesh = (() => { const A = newA(); pushBlob(A, 0.55, 88, 0.35, [1, 1, 1], 7, 5); return makeMesh(A); })();
+  const rockMesh = (() => { const A = newA(); pushBlob(A, 0.8, 99, 0.45, [1, 1, 1], 7, 5); return makeMesh(A); })();
 
-  // ---------- road spline ----------
-  const CTRL = [[6, -120], [2, -95], [-5, -70], [4, -45], [-3, -20], [5, 5], [-4, 30], [3, 55], [-2, 80], [4, 105], [0, 128]];
-  function crEval(pts, t) {
-    const n = pts.length;
-    const f = t * (n - 1);
-    const i = clamp(Math.floor(f), 0, n - 2);
-    const u = f - i;
-    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(n - 1, i + 2)];
+  // instance buffers
+  const AUTumn = [
+    [0.82, 0.45, 0.10], [0.90, 0.62, 0.14], [0.75, 0.30, 0.08], [0.88, 0.72, 0.20], [0.68, 0.38, 0.12],
+  ];
+  function scatter(n, seed, minD, maxS, fn) {
+    const rr = makeRand(seed);
     const out = [];
-    for (let k = 0; k < 2; k++) {
-      out.push(0.5 * ((2 * p1[k]) + (-p0[k] + p2[k]) * u + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * u * u + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * u * u * u));
+    let guard = 0;
+    while (out.length < n && guard++ < n * 40) {
+      const x = lerp(-160, 160, rr()), z = lerp(-140, 190, rr());
+      if (distToRoad(x, z) < minD) continue;
+      const h = terrainH(x, z);
+      if (fn && !fn(x, z, h, rr, out.length)) continue;
+      out.push([x, h, z, rr()]);
     }
     return out;
   }
-  const LUTN = 400;
-  const LUT = [];
-  let ROAD_LEN = 0;
-  (function buildLut() {
-    let acc = 0, prev = crEval(CTRL, 0);
-    LUT.push({ s: 0, p: prev });
-    for (let i = 1; i <= LUTN; i++) {
-      const p = crEval(CTRL, i / LUTN);
-      acc += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
-      LUT.push({ s: acc, p });
-      prev = p;
+  const trunkPts = scatter(70, 4101, 8.0, 1, (x, z, h) => h > 1.2 && h < 30);
+  function fillInst(inst, pts, scaleFn, tintFn) {
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      inst.A[i*3] = p[0]; inst.A[i*3+1] = p[1]; inst.A[i*3+2] = p[2];
+      const sc = scaleFn(p, i);
+      inst.B[i*4] = sc; inst.B[i*4+1] = p[3] * 6.28; inst.B[i*4+2] = 1; inst.B[i*4+3] = p[3];
+      const c = tintFn(p, i);
+      inst.C[i*3] = c[0]; inst.C[i*3+1] = c[1]; inst.C[i*3+2] = c[2];
     }
-    ROAD_LEN = acc;
-  })();
-  function roadAt(s) {
-    const t = clamp(s / ROAD_LEN, 0, 1) * LUTN;
-    const i = clamp(Math.floor(t), 0, LUTN - 1);
-    const u = t - i;
-    const a = LUT[i].p, b = LUT[i + 1].p;
-    return [lerp(a[0], b[0], u), lerp(a[1], b[1], u)];
+    inst.upload(pts.length);
   }
-  function roadTan(s) {
-    const a = roadAt(Math.max(0, s - 0.4)), b = roadAt(Math.min(ROAD_LEN, s + 0.4));
-    return norm3([b[0] - a[0], 0, b[1] - a[1]]);
-  }
-  const ROAD_PTS = [];
-  for (let i = 0; i <= 160; i++) ROAD_PTS.push(roadAt((i / 160) * ROAD_LEN));
-  function distToRoad(x, z) {
-    let m = 1e9;
-    for (let i = 0; i < ROAD_PTS.length; i++) {
-      const d = Math.hypot(x - ROAD_PTS[i][0], z - ROAD_PTS[i][1]);
-      if (d < m) m = d;
+  const trunkInst = makeInstanced(trunkA, trunkPts.length);
+  fillInst(trunkInst, trunkPts, (p) => 0.8 + p[3] * 0.7, () => [1, 1, 1]);
+  const canopyCards = makeInstanced(canopyMesh, trunkPts.length);
+  fillInst(canopyCards, trunkPts, (p) => 0.8 + p[3] * 0.7, (p) => AUTumn[Math.floor(p[3] * AUTumn.length) % AUTumn.length]);
+  const pinePts = scatter(62, 4102, 8.0, 1, (x, z, h) => h > 2.0);
+  const pineTrunkInst = makeInstanced(pineTrunkA, pinePts.length);
+  fillInst(pineTrunkInst, pinePts, (p) => 0.8 + p[3] * 0.6, () => [1, 1, 1]);
+  const pineCanopyInst = makeInstanced(pineCanopyMesh, pinePts.length);
+  fillInst(pineCanopyInst, pinePts, (p) => 0.8 + p[3] * 0.6, (p) => [0.9 + 0.2 * p[3], 1.0, 0.9 + 0.1 * p[3]]);
+  // carpet: ferns + flowers, far-sparsified + width-compensated beyond 150m
+  const fernPts = [];
+  {
+    const rr = makeRand(4103);
+    let guard = 0;
+    while (fernPts.length < 240 && guard++ < 240 * 30) {
+      const x = lerp(-150, 150, rr()), z = lerp(-130, 185, rr());
+      if (distToRoad(x, z) < 4.2) continue;
+      const h = terrainH(x, z);
+      if (h < 0.5 || h > 26) continue;
+      const dc = Math.hypot(x, z - 40);
+      if (dc > 150 && rr() < 0.65 * sstep(150, 215, dc)) continue; // far sparsify
+      fernPts.push([x, h, z, rr(), dc]);
     }
-    return m;
   }
-  // river centerline (waterfall base -> south)
-  const RIVER = [[26, 56], [34, 48], [42, 38], [46, 22], [48, 4], [46, -26], [44, -56], [42, -90]];
-  function distToPoly(pts, x, z) {
-    let m = 1e9;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const ax = pts[i][0], az = pts[i][1], bx = pts[i + 1][0], bz = pts[i + 1][1];
-      const vx = bx - ax, vz = bz - az;
-      const t = clamp(((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz || 1), 0, 1);
-      const d = Math.hypot(x - (ax + vx * t), z - (az + vz * t));
-      if (d < m) m = d;
+  const fernInst = makeInstanced(fernMesh, fernPts.length);
+  fillInst(fernInst, fernPts, (p) => (1 + 0.6 * sstep(150, 215, p[4])) * (0.8 + 0.5 * p[3]), () => [1, 1, 1]);
+  const flowerPts = [];
+  {
+    const rr = makeRand(4104);
+    let guard = 0;
+    while (flowerPts.length < 140 && guard++ < 140 * 30) {
+      const x = lerp(-120, 120, rr()), z = lerp(-100, 120, rr());
+      if (distToRoad(x, z) < 4.0) continue;
+      const h = terrainH(x, z);
+      if (h < 0.5 || h > 20) continue;
+      const dc = Math.hypot(x, z - 40);
+      if (dc > 150 && rr() < 0.65 * sstep(150, 215, dc)) continue;
+      flowerPts.push([x, h, z, rr(), dc]);
     }
-    return m;
   }
-
-  // ---------- terrain ----------
-  function terrainH(x, z) {
-    let h = 2.4 * vn3(x * 0.018, z * 0.018) + 0.9 * vn3(x * 0.06 + 9, z * 0.06 - 4);
-    h += 40 * sstep(-52, -95, x) * (0.75 + 0.5 * vn3(x * 0.05, z * 0.05));          // west cliff
-    const pl = sstep(20, 26.5, x) * sstep(92, 85, z) * sstep(36, 43, z);
-    h += 25 * pl * (0.9 + 0.25 * vn3(x * 0.08, z * 0.08));                            // east plateau (fall cliff)
-    h += 11 * sstep(58, 82, x);                                                       // east valley wall
-    h += (58 + 34 * vn3(x * 0.028 + 3, z * 0.028)) * sstep(116, 170, z);              // north snow peaks
-    const dr = distToPoly(RIVER, x, z);
-    h -= 3.6 * sstep(10, 3.5, dr);                                                    // river channel
-    const dR = distToRoad(x, z);
-    h = lerp(h, -0.04, sstep(6.5, 3.3, dR));                                          // road corridor carve
-    h += 0.55 * sstep(3.3, 6.2, dR) * sstep(10.5, 6.2, dR);                           // shoulder
-    return h;
-  }
-  const TERR = newA();
-  const TX0 = -170, TX1 = 170, TZ0 = -150, TZ1 = 195, TN = 150;
-  quadGrid(TERR, TN, TN, TX0, TX1, TZ0, TZ1, terrainH, null, null);
-  const terrMesh = makeMesh(TERR);
-
-  // ---------- road ribbon ----------
-  const ROAD = newA();
+  const flowerInst = makeInstanced(flowerMesh, flowerPts.length);
+  fillInst(flowerInst, flowerPts, (p) => (1 + 0.6 * sstep(150, 215, p[4])) * (0.8 + 0.5 * p[3]), () => [1, 1, 1]);
+  const shrubPts = scatter(90, 4105, 5.0, 1, (x, z, h) => h > 0.8 && h < 24);
+  const shrubInst = makeInstanced(shrubMesh, shrubPts.length);
+  fillInst(shrubInst, shrubPts, (p) => 0.7 + p[3] * 0.9, (p) => [0.5 + 0.2 * p[3], 0.75 + 0.2 * p[3], 0.4]);
+  const rockPts = scatter(64, 4106, 5.0, 1, (x, z, h) => true);
+  const rockInst = makeInstanced(rockMesh, rockPts.length);
+  fillInst(rockInst, rockPts, (p) => 0.5 + p[3] * 1.3, (p) => { const g = 0.26 + p[3] * 0.14; return [g, g * 0.9, g * 0.8]; });
+  const curbInst = makeInstanced(curbA, curbPos.length);
   (function () {
-    const SEG = 220, HW = 3.4;
-    for (let i = 0; i < SEG; i++) {
-      const s0 = (i / SEG) * ROAD_LEN, s1 = ((i + 1) / SEG) * ROAD_LEN;
-      const p0 = roadAt(s0), p1 = roadAt(s1);
-      const t0 = roadTan(s0), t1 = roadTan(s1);
-      const n0 = [t0[2], 0, -t0[0]], n1 = [t1[2], 0, -t1[0]];
-      const w0 = HW * (0.9 + 0.2 * vn3(s0 * 0.3, 2)), w1 = HW * (0.9 + 0.2 * vn3(s1 * 0.3, 2));
-      const y = 0.02;
-      const v = [
-        [p0[0] + n0[0] * w0, y, p0[1] + n0[2] * w0, [0, 0]],
-        [p0[0] - n0[0] * w0, y, p0[1] - n0[2] * w0, [1, 0]],
-        [p1[0] - n1[0] * w1, y, p1[1] - n1[2] * w1, [1, 1]],
-        [p1[0] + n1[0] * w1, y, p1[1] + n1[2] * w1, [0, 1]],
-      ];
-      for (const k of [0, 1, 2, 0, 2, 3]) {
-        ROAD.pos.push(v[k][0], v[k][1], v[k][2]);
-        ROAD.nor.push(0, 1, 0);
-        ROAD.col.push(1, 1, 1);
-        ROAD.uv.push(v[k][3][0], v[k][3][1]);
-      }
+    for (let i = 0; i < curbPos.length; i++) {
+      const c = curbPos[i];
+      curbInst.A[i*3] = c[0]; curbInst.A[i*3+1] = c[1]; curbInst.A[i*3+2] = c[2];
+      curbInst.B[i*4] = c[3]; curbInst.B[i*4+1] = c[4]; curbInst.B[i*4+2] = 1; curbInst.B[i*4+3] = c[4];
+      curbInst.C[i*3] = 0.5; curbInst.C[i*3+1] = 0.47; curbInst.C[i*3+2] = 0.42;
     }
+    curbInst.upload(curbPos.length);
   })();
-  const roadMesh = makeMesh(ROAD);
 
-  // ---------- river + waterfall meshes ----------
-  const RIV = newA();
+  // ---------------- water: river ribbon + waterfall sheet ----------------
+  const RIVER = [[26, 56], [34, 48], [44, 40], [52, 24], [58, 4], [62, -20], [64, -48]];
+  const riverA = newA();
   (function () {
-    const SEG = 90, HW = 6.5;
-    for (let i = 0; i < SEG; i++) {
-      const t0 = i / SEG, t1 = (i + 1) / SEG;
-      const pt = (t) => {
-        const f = t * (RIVER.length - 1);
-        const j = clamp(Math.floor(f), 0, RIVER.length - 2);
-        const u = f - j;
-        return [lerp(RIVER[j][0], RIVER[j + 1][0], u), lerp(RIVER[j][1], RIVER[j + 1][1], u)];
-      };
-      const tg = (t) => {
-        const a = pt(Math.max(0, t - 0.01)), b = pt(Math.min(1, t + 0.01));
-        return norm3([b[0] - a[0], 0, b[1] - a[1]]);
-      };
-      const a = pt(t0), b = pt(t1), na = tg(t0), nb = tg(t1);
-      const qa = [-na[2], 0, na[0]], qb = [-nb[2], 0, nb[0]];
-      const y = -1.35;
+    const W2 = 3.2;
+    for (let i = 0; i < RIVER.length - 1; i++) {
+      const a = RIVER[i], b = RIVER[i + 1];
+      const dx = b[0] - a[0], dz = b[1] - a[1];
+      const l = Math.hypot(dx, dz);
+      const rx = -dz / l * W2, rz = dx / l * W2;
+      const y = -1.25;
       const v = [
-        [a[0] + qa[0] * HW, y, a[1] + qa[2] * HW], [a[0] - qa[0] * HW, y, a[1] - qa[2] * HW],
-        [b[0] - qb[0] * HW, y, b[1] - qb[2] * HW], [b[0] + qb[0] * HW, y, b[1] + qb[2] * HW],
+        [a[0] - rx, y, a[1] - rz], [a[0] + rx, y, a[1] + rz], [b[0] + rx, y, b[1] + rz],
+        [a[0] - rx, y, a[1] - rz], [b[0] + rx, y, b[1] + rz], [b[0] - rx, y, b[1] - rz],
       ];
-      for (const k of [0, 1, 2, 0, 2, 3]) {
-        RIV.pos.push(v[k][0], v[k][1], v[k][2]);
-        RIV.nor.push(0, 1, 0); RIV.col.push(1, 1, 1); RIV.uv.push(0, 0);
-      }
+      const uv = [[0, i], [1, i], [1, i + 1], [0, i], [1, i + 1], [0, i + 1]];
+      pushQuad(riverA, [v[0], v[1], v[2]], [0, 1, 0], [1, 1, 1], [uv[0], uv[1], uv[2]]);
+      pushQuad(riverA, [v[3], v[4], v[5]], [0, 1, 0], [1, 1, 1], [uv[3], uv[4], uv[5]]);
     }
   })();
-  const rivMesh = makeMesh(RIV);
+  const riverMesh = makeMesh(riverA);
 
-  const FALL = newA();
+  const fallA = newA();
   (function () {
     const z0 = 50, z1 = 63, SEG = 8, ROWS = 10;
-    // hug the plateau's west face: x where terrainH crosses height y (bisect)
     const faceX = (y, z) => {
       let lo = 16, hi = 30;
       for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (terrainH(mid, z) > y) hi = mid; else lo = mid; }
       return (lo + hi) / 2;
     };
     const yTop = 24.5, yBot = -1.0;
-    // shared grid: vertex (r,c) sampled at (y_r, z_c) so adjacent columns cannot crack
     const ys = [], zs = [];
     for (let r = 0; r <= ROWS; r++) ys.push(lerp(yTop, yBot, r / ROWS));
     for (let c = 0; c <= SEG; c++) zs.push(lerp(z0, z1, c / SEG));
     const grid = [];
     for (let r = 0; r <= ROWS; r++) {
       grid.push([]);
-      for (let c = 0; c <= SEG; c++) grid[r].push([faceX(ys[r], zs[c]), ys[r], zs[c]]);
+      for (let c = 0; c <= SEG; c++) grid[r].push([faceX(ys[r], zs[c]) - 0.35, ys[r], zs[c]]);
     }
-    for (let r = 0; r < ROWS; r++) {
-      for (let c = 0; c < SEG; c++) {
-        const va = [grid[r][c][0] - 0.35, grid[r][c][1], grid[r][c][2], [c / SEG, (ROWS - r) / ROWS]];
-        const vb = [grid[r][c + 1][0] - 0.35, grid[r][c + 1][1], grid[r][c + 1][2], [(c + 1) / SEG, (ROWS - r) / ROWS]];
-        const vc = [grid[r + 1][c + 1][0] - 0.35, grid[r + 1][c + 1][1], grid[r + 1][c + 1][2], [(c + 1) / SEG, (ROWS - r - 1) / ROWS]];
-        const vd = [grid[r + 1][c][0] - 0.35, grid[r + 1][c][1], grid[r + 1][c][2], [c / SEG, (ROWS - r - 1) / ROWS]];
-        const v = [va, vb, vc, vd];
-        for (const k of [0, 1, 2, 0, 2, 3]) {
-          FALL.pos.push(v[k][0], v[k][1], v[k][2]);
-          FALL.nor.push(-1, 0.3, 0); FALL.col.push(1, 1, 1);
-          FALL.uv.push(v[k][3][0], v[k][3][1]);
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < SEG; c++) {
+      const va = grid[r][c], vb = grid[r][c + 1], vc = grid[r + 1][c + 1], vd = grid[r + 1][c];
+      const v = [
+        [va[0], va[1], va[2], [c / SEG, (ROWS - r) / ROWS]],
+        [vb[0], vb[1], vb[2], [(c + 1) / SEG, (ROWS - r) / ROWS]],
+        [vc[0], vc[1], vc[2], [(c + 1) / SEG, (ROWS - r - 1) / ROWS]],
+        [vd[0], vd[1], vd[2], [c / SEG, (ROWS - r - 1) / ROWS]],
+      ];
+      for (const k of [0, 1, 2, 0, 2, 3]) {
+        fallA.pos.push(v[k][0], v[k][1], v[k][2]);
+        fallA.nor.push(-1, 0.3, 0); fallA.col.push(1, 1, 1);
+        fallA.uv.push(v[k][3][0], v[k][3][1]);
+      }
+    }
+  })();
+  const fallMesh = makeMesh(fallA);
+
+  // water shader: mode 0 river (flow+foam+sky IBL), mode 1 fall (streaks+foam)
+  const progWater = (() => {
+    const vs = PREC + `
+      layout(location=0) in vec3 aPos; layout(location=1) in vec3 aCol;
+      layout(location=2) in vec3 aNor; layout(location=3) in vec2 aUv;
+      uniform mat4 uVP, uModel; out vec3 vW; out vec2 vUv;
+      void main() { vec4 w = uModel * vec4(aPos, 1.0); vW = w.xyz; vUv = aUv; gl_Position = uVP * w; }`;
+    const fs = PREC + `
+      in vec3 vW; in vec2 vUv; out vec4 o;
+      uniform int uMode; uniform float uT, uFlow;
+      uniform vec3 uCam, uSunDir, uSunC, uSkyZen, uSkyMid, uSkyHor, uFog, uDeep;
+      uniform vec2 uRiverLen;
+      uniform sampler2D uNrm;
+      float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n2(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h21(i), h21(i + vec2(1, 0)), u.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), u.x), u.y); }
+      float sstep(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+      vec3 skyCol(vec3 d) {
+        float y = clamp(d.y, -0.05, 1.0);
+        vec3 c = mix(uSkyHor, uSkyMid, smoothstep(0.0, 0.18, y));
+        return mix(c, uSkyZen, smoothstep(0.16, 0.62, y));
+      }
+      void main() {
+        vec3 V = normalize(uCam - vW);
+        vec3 col; float alpha = 1.0;
+        if (uMode == 0) {
+          // flowing normal from scrolling normal map, foam at banks
+          vec2 uv1 = vUv * vec2(1.0, 0.25) + vec2(0.0, uT * uFlow);
+          vec2 uv2 = vUv * vec2(2.3, 0.6) - vec2(0.03, uT * uFlow * 1.4);
+          vec3 n1 = texture(uNrm, uv1).xyz * 2.0 - 1.0;
+          vec3 nb = texture(uNrm, uv2).xyz * 2.0 - 1.0;
+          vec3 N = normalize(vec3(n1.x + nb.x, 2.2, n1.z + nb.z));
+          vec3 R = reflect(-V, N);
+          vec3 ibl = skyCol(R);                       // analytic IBL reflection
+          float fres = pow(1.0 - max(dot(V, vec3(0, 1, 0)), 0.0), 2.0);
+          col = mix(uDeep, ibl, clamp(fres * 0.85 + 0.12, 0.0, 0.9));
+          float edge = min(vUv.x, 1.0 - vUv.x);
+          float foam = sstep(0.10, 0.02, edge) * (0.5 + 0.5 * n2(vUv * vec2(6.0, 40.0) + vec2(0, uT * uFlow)));
+          col = mix(col, vec3(0.92, 0.94, 0.95), foam * 0.7);
+          col += uSunC * pow(max(dot(R, normalize(uSunDir)), 0.0), 90.0) * 0.8;
+        } else {
+          // falling sheet: vertical streaks + bottom foam
+          float st = n2(vec2(vUv.x * 9.0, vUv.y * 2.4 + uT * (1.6 + uFlow)));
+          float st2 = n2(vec2(vUv.x * 23.0, vUv.y * 5.0 + uT * 2.2));
+          float body = 0.45 + 0.55 * st;
+          col = mix(vec3(0.55, 0.62, 0.68), vec3(0.88, 0.92, 0.96), body * 0.7 + st2 * 0.3);
+          float foam = sstep(0.30, 0.02, vUv.y);
+          col = mix(col, vec3(0.95, 0.96, 0.97), foam * 0.8);
+          float edge = smoothstep(0.0, 0.14, vUv.x) * sstep(1.0, 0.86, vUv.x);
+          alpha = clamp(edge * (0.88 + 0.12 * st2) + foam * 0.2, 0.0, 1.0);
+          col += uSunC * 0.10;
+        }
+        // distance fog (matches scene fog)
+        float fd = length(uCam - vW);
+        float f = 1.0 - exp(-fd * 0.0030);
+        col = mix(col, uFog, f);
+        o = vec4(col, alpha);
+      }`;
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < nu; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+    return { p, u };
+  })();
+
+  // ---------------- rain: two layers (near short-fast / mid thin-faint diagonal; ZERO far) ----------------
+  const RAIN_NEAR = 220, RAIN_MID = 260;
+  const rainA = newA();
+  (function () {
+    // unit streak quad in XZ plane facing +Y; stretched by instance scale
+    const v = [[-0.5, 0, 0], [0.5, 0, 0], [0.5, 0, 1], [-0.5, 0, 1]];
+    pushQuad(rainA, v, [0, 1, 0], [1, 1, 1], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+  })();
+  const rainInst = makeInstanced(rainA, RAIN_NEAR + RAIN_MID);
+  const rainState = [];
+  (function () {
+    const rr = makeRand(7171);
+    for (let i = 0; i < RAIN_NEAR + RAIN_MID; i++) {
+      rainState.push({ x: rr(), y: rr(), z: rr(), sp: 0.8 + rr() * 0.5, ph: rr() * 6.28 });
+    }
+  })();
+  function updateRain(camPos, t, dt) {
+    const dens = W.rainDensity, op = W.rainOpacity;
+    let n = 0;
+    if (op > 0.01) {
+      const nearN = Math.round(RAIN_NEAR * clamp(dens, 0, 1));
+      const midN = Math.round(RAIN_MID * clamp(dens, 0, 1));
+      for (let i = 0; i < nearN; i++) {
+        const s = rainState[i];
+        s.y -= dt * 18 * s.sp;
+        if (s.y < 0) { s.y += 14; s.x = Math.random(); s.z = Math.random(); }
+        const wx = camPos[0] + (s.x - 0.5) * 16, wz = camPos[2] + (s.z - 0.5) * 16;
+        const wy = terrainH(wx, wz) + s.y;
+        rainInst.A[n*3] = wx; rainInst.A[n*3+1] = wy; rainInst.A[n*3+2] = wz;
+        rainInst.B[n*4] = 0.05; rainInst.B[n*4+1] = 0; rainInst.B[n*4+2] = 0; rainInst.B[n*4+3] = 0.5;
+        rainInst.C[n*3] = 0.8; rainInst.C[n*3+1] = 0.82; rainInst.C[n*3+2] = 0.85;
+        n++;
+      }
+      for (let i = 0; i < midN; i++) {
+        const s = rainState[RAIN_NEAR + i];
+        s.y -= dt * 11 * s.sp;
+        if (s.y < 0) { s.y += 18; s.x = Math.random(); s.z = Math.random(); }
+        const wx = camPos[0] + (s.x - 0.5) * 60 + s.y * 0.35; // diagonal shear
+        const wz = camPos[2] + (s.z - 0.5) * 60;
+        const wy = terrainH(wx, wz) + s.y;
+        rainInst.A[n*3] = wx; rainInst.A[n*3+1] = wy; rainInst.A[n*3+2] = wz;
+        rainInst.B[n*4] = 0.035; rainInst.B[n*4+1] = 0.5; rainInst.B[n*4+2] = 0.15; rainInst.B[n*4+3] = 0.4;
+        rainInst.C[n*3] = 0.7; rainInst.C[n*3+1] = 0.72; rainInst.C[n*3+2] = 0.75;
+        n++;
+      }
+    }
+    rainInst.upload(n);
+    return n;
+  }
+
+  // ---------------- particle pools: splash / mist / ripple+mud (instanced quads) ----------------
+  const partA = newA();
+  (function () {
+    const v = [[-0.5, 0, -0.5], [0.5, 0, -0.5], [0.5, 0, 0.5], [-0.5, 0, 0.5]];
+    pushQuad(partA, v, [0, 1, 0], [1, 1, 1], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+  })();
+  function makePool(max) {
+    return {
+      inst: makeInstanced(partA, max), max, n: 0,
+      p: Array.from({ length: max }, () => ({ x: 0, y: -999, z: 0, vx: 0, vy: 0, vz: 0, life: 0, tl: 1, sz: 1, kind: 0, ph: 0 })),
+    };
+  }
+  const splashPool = makePool(140);
+  const mistPool = makePool(60);
+  const ripplePool = makePool(120);
+
+  function spawn(pool, x, y, z, vx, vy, vz, tl, sz, kind) {
+    for (const p of pool.p) {
+      if (p.life > 0) continue;
+      p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz;
+      p.life = tl; p.tl = tl; p.sz = sz; p.kind = kind;
+      return true;
+    }
+    return false;
+  }
+
+  // ---------------- truck: logs (bark sides + ring caps), paint/metal bodies, spoked wheels ----------------
+  const logBodyA = newA(), logCapA = newA();
+  function pushLog(A, r, len, cx, cy, cz, col) {
+    // side: cylinder along local Z with bark UVs
+    const seg = 8;
+    for (let i = 0; i < seg; i++) {
+      const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
+      const P = (a, z) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r, z];
+      const N = (a) => [Math.cos(a), Math.sin(a), 0];
+      const q = [[P(a0, -len/2), N(a0)], [P(a1, -len/2), N(a1)], [P(a1, len/2), N(a1)], [P(a0, len/2), N(a0)]];
+      const uv = [[a0 / 6.28 * 2, 0], [a1 / 6.28 * 2, 0], [a1 / 6.28 * 2, 1], [a0 / 6.28 * 2, 1]];
+      for (const k of [0, 1, 2, 0, 2, 3]) {
+        A.pos.push(q[k][0][0], q[k][0][1], q[k][0][2]);
+        A.nor.push(q[k][1][0], q[k][1][1], q[k][1][2]);
+        A.col.push(col[0], col[1], col[2]);
+        A.uv.push(uv[k][0], uv[k][1]);
+      }
+    }
+  }
+  function pushLogCap(A, r, cx, cy, cz, sgn, col) {
+    const seg = 10;
+    for (let i = 0; i < seg; i++) {
+      const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
+      const c = [cx, cy, cz + sgn * 0.01];
+      const v = [
+        [c[0], c[1], c[2], [0.5, 0.5]],
+        [cx + Math.cos(a0) * r, cy + Math.sin(a0) * r, cz + sgn * 0.01, [0.5 + Math.cos(a0) * 0.5, 0.5 + Math.sin(a0) * 0.5]],
+        [cx + Math.cos(a1) * r, cy + Math.sin(a1) * r, cz + sgn * 0.01, [0.5 + Math.cos(a1) * 0.5, 0.5 + Math.sin(a1) * 0.5]],
+      ];
+      for (const k of [0, 1, 2]) {
+        A.pos.push(v[k][0], v[k][1], v[k][2]);
+        A.nor.push(0, 0, sgn);
+        A.col.push(col[0], col[1], col[2]);
+        A.uv.push(v[k][3][0], v[k][3][1]);
+      }
+    }
+  }
+  (function () {
+    const rr = makeRand(3131);
+    const rows = [[-0.75, -0.42, 0], [0, -0.42, 0], [0.75, -0.42, 0], [-0.38, 0.28, 0], [0.38, 0.28, 0], [0, 0.95, 0]];
+    for (const [ox, oy] of rows) {
+      const r = 0.34 + rr() * 0.06;
+      const zc = -5.4 + rr() * 0.3;
+      pushLog(logBodyA, r, 6.4, ox, 1.62 + oy, zc + 3.2, [0.55, 0.42, 0.30]);
+      pushLogCap(logCapA, r, ox, 1.62 + oy, zc + 3.2 + 3.2, 1, [0.8, 0.66, 0.48]);
+      pushLogCap(logCapA, r, ox, 1.62 + oy, zc + 3.2 - 3.2, -1, [0.8, 0.66, 0.48]);
+    }
+  })();
+  const logBodyMesh = makeMesh(logBodyA);
+  const logCapMesh = makeMesh(logCapA);
+
+  const paintA = newA(), metalA = newA();
+  (function () {
+    const P = [0.66, 0.26, 0.045];   // orange paint (linear, pre-darkened per tint x boost chain)
+    const Pd = [0.50, 0.19, 0.032];
+    pushBox(paintA, 2.5, 1.5, 2.2, 0, 2.05, 2.9, P);          // cab
+    pushBox(paintA, 2.3, 0.9, 2.4, 0, 1.55, 4.6, Pd);         // hood
+    pushBox(paintA, 2.6, 0.35, 7.6, 0, 1.05, -1.6, Pd);       // flatbed deck
+    pushBox(metalA, 2.5, 0.5, 0.3, 0, 1.05, 5.85, [0.35, 0.36, 0.38]);   // bumper
+    pushBox(metalA, 1.9, 0.7, 0.15, 0, 1.75, 5.82, [0.12, 0.12, 0.13]);  // grille
+    pushCyl(metalA, 0.09, 2.2, 6, -1.05, 2.6, 1.7, [0.45, 0.46, 0.48], 'y'); // stacks
+    pushCyl(metalA, 0.09, 2.2, 6, 1.05, 2.6, 1.7, [0.45, 0.46, 0.48], 'y');
+    pushBox(metalA, 2.4, 0.25, 0.25, 0, 2.85, 1.8, [0.2, 0.2, 0.21]);   // cab roof trim
+  })();
+  const paintMesh = makeMesh(paintA);
+  const metalMesh = makeMesh(metalA);
+  const wheelA = newA();
+  (function () {
+    pushCyl(wheelA, 0.56, 0.42, 10, 0, 0, 0, [0.10, 0.10, 0.10], 'x');   // tire
+    pushCyl(wheelA, 0.20, 0.46, 8, 0, 0, 0, [0.55, 0.55, 0.58], 'x');   // hub
+    for (let i = 0; i < 4; i++) {                                          // spokes (rotation readable)
+      const tmp = newA();
+      pushBox(tmp, 0.08, 0.9, 0.10, 0, 0, 0, [0.62, 0.62, 0.65]);
+      pushXF(wheelA, M.rotX(i * Math.PI / 4), tmp);
+    }
+  })();
+  const wheelMesh = makeMesh(wheelA);
+  const hlA = newA();
+  pushBox(hlA, 0.34, 0.26, 0.12, -0.85, 1.55, 5.9, [5.5, 4.2, 2.2]);
+  pushBox(hlA, 0.34, 0.26, 0.12, 0.85, 1.55, 5.9, [5.5, 4.2, 2.2]);
+  const hlMesh = makeMesh(hlA);
+
+  const WHEEL_R = 0.56;
+  const truck = { s: 10, speed: 7.0, wheelAng: 0, dist: 0, M: M.ident(), pos: [0, 0, 0], F: [0, 0, 1], yaw: 0 };
+  function updateTruck(dt) {
+    truck.s += truck.speed * dt;
+    if (truck.s > ROAD_LEN - 6) { truck.s = 8; splashPool.n = 0; mistPool.n = 0; ripplePool.n = 0; for (const p of splashPool.p) p.life = 0; for (const p of mistPool.p) p.life = 0; for (const p of ripplePool.p) p.life = 0; dustN = 0; for (const p of dustPool.p) p.life = 0; }
+    truck.dist += truck.speed * dt;
+    truck.wheelAng = truck.dist / WHEEL_R;   // exact no-slip sync (probe-asserted)
+    const p = roadAt(truck.s);
+    const t = roadTan(truck.s);
+    truck.pos = [p[0], p[1], p[2]];
+    truck.F = t;
+    truck.yaw = Math.atan2(t[0], t[2]);
+    truck.M = M.mul(M.trs(p[0], p[1], p[2]), M.rotY(truck.yaw));
+  }
+
+  // truck shader: two-tone PBR (paint / metal) + emissive + headlight spot
+  const progTruck = (() => {
+    const vs = PREC + `
+      layout(location=0) in vec3 aPos; layout(location=1) in vec3 aCol;
+      layout(location=2) in vec3 aNor; layout(location=3) in vec2 aUv;
+      uniform mat4 uVP, uModel; out vec3 vW; out vec3 vC; out vec3 vN; out vec2 vUv;
+      void main() {
+        vec4 w = uModel * vec4(aPos, 1.0);
+        vW = w.xyz; vC = aCol; vUv = aUv;
+        vN = normalize((uModel * vec4(aNor, 0.0)).xyz);
+        gl_Position = uVP * w;
+      }`;
+    const fs = PREC + `
+      in vec3 vW; in vec3 vC; in vec3 vN; in vec2 vUv; out vec4 o;
+      uniform int uMode; // 0 paint, 1 metal, 2 emissive, 3 log-bark, 4 log-cap
+      uniform vec3 uCam, uSunDir, uSunC, uHemiSky, uHemiGround, uFog, uSpotPos, uSpotDir, uSpotC;
+      uniform float uWet;
+      uniform sampler2D uTex;
+      void main() {
+        vec3 N = normalize(vN);
+        vec3 V = normalize(uCam - vW);
+        vec3 base = vC;
+        float metal = 0.0, rough = 0.55;
+        vec3 tex = vec3(1.0);
+        if (uMode == 3) { tex = texture(uTex, vUv * vec2(2.0, 3.0)).rgb; base *= tex; rough = 0.8; }
+        if (uMode == 4) { tex = texture(uTex, vUv).rgb; base = tex * 0.9; rough = 0.7; }
+        if (uMode == 1) { metal = 1.0; rough = 0.30; base = vC * 0.9; }
+        if (uMode == 2) {
+          float fd = length(uCam - vW);
+          float f = 1.0 - exp(-fd * 0.0030);
+          o = vec4(mix(vC, uFog, f * 0.4), 1.0);
+          return;
+        }
+        vec3 L = normalize(uSunDir);
+        float ndl = max(dot(N, L), 0.0);
+        vec3 hemi = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
+        vec3 col = base * (hemi * 0.55 + uSunC * ndl * 0.9);
+        // headlight spot
+        vec3 sd = uSpotPos - vW;
+        float sdist = length(sd);
+        sd /= max(sdist, 1e-4);
+        float cone = smoothstep(0.86, 0.955, dot(sd, uSpotDir));
+        float att = 1.0 / (1.0 + 0.018 * sdist * sdist);
+        col += base * uSpotC * cone * att * max(dot(N, -sd), 0.0) * 2.2;
+        // spec
+        vec3 H = normalize(L + V);
+        float spec = pow(max(dot(N, H), 0.0), mix(16.0, 90.0, 1.0 - rough));
+        col += uSunC * spec * mix(0.18, 1.4, metal) * ndl;
+        // wet sheen
+        col += uSunC * pow(max(dot(N, H), 0.0), 220.0) * uWet * 0.5;
+        float fd = length(uCam - vW);
+        float f = 1.0 - exp(-fd * 0.0030);
+        col = mix(col, uFog, f);
+        o = vec4(col, 1.0);
+      }`;
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < nu; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+    return { p, u };
+  })();
+
+  // ---------------- dust pool (behind wheels, puddleBoost-modulated) ----------------
+  const DUST_MAX = 260;
+  const dustPool = makePool(DUST_MAX);
+  let dustN = 0;
+  function updateDust(dt, camPos) {
+    const boost = W.wetness;
+    // spawn at rear wheel contact points
+    const r = roadRight(truck.s);
+    for (const side of [-1, 1]) {
+      const wp = v3.add(truck.pos, v3.scl(r, side * 1.15));
+      wp[2] -= 4.6 * truck.F[2]; wp[0] -= 4.6 * truck.F[0];
+      const rate = (0.55 + boost * 0.9) * (Math.random() < 0.9 ? 1 : 0);
+      if (Math.random() < rate) {
+        spawn(dustPool, wp[0] + (Math.random() - 0.5) * 0.5, wp[1] + 0.1, wp[2] + (Math.random() - 0.5) * 0.5,
+          -truck.F[0] * 1.2 + (Math.random() - 0.5) * 0.8, 0.9 + Math.random() * 0.8, -truck.F[2] * 1.2 + (Math.random() - 0.5) * 0.8,
+          1.6 + Math.random() * 1.2, 0.9 + Math.random() * 0.7 + boost * 0.5, 0);
+        // splash droplets when wet (puddleBoost)
+        if (boost > 0.35 && Math.random() < boost) {
+          spawn(splashPool, wp[0], wp[1] + 0.15, wp[2], (Math.random() - 0.5) * 2.2, 1.6 + Math.random() * 1.6, (Math.random() - 0.5) * 2.2,
+            0.7, 0.16 + Math.random() * 0.1, 0);
+        }
+        if (boost > 0.3 && Math.random() < boost * 0.6) {
+          spawn(ripplePool, wp[0], wp[1] + 0.03, wp[2], 0, 0, 0, 1.1, 0.5 + Math.random() * 0.5, 1);
         }
       }
     }
-  })();
-  const fallMesh = makeMesh(FALL);
-
-  // ---------- trees / rocks (instanced) ----------
-  const trunkA = newA();
-  pushCyl(trunkA, 0.22, 3.2, 7, 0, 1.6, 0, [0.30, 0.22, 0.16], 'y');
-  const trunkMesh = makeMesh(trunkA);
-  const canopyA = newA();
-  pushBlob(canopyA, 1.0, 77, 0.34, [1, 1, 1], 10, 7);
-  const canopyMesh = makeMesh(canopyA);
-  const pineA = newA();
-  pushCyl(pineA, 0.20, 2.2, 6, 0, 1.1, 0, [0.28, 0.20, 0.14], 'y');
-  pushCone(pineA, 1.5, 0.02, 2.6, 8, 0, 1.6, 0, [1, 1, 1]);
-  pushCone(pineA, 1.15, 0.02, 2.2, 8, 0, 3.0, 0, [1, 1, 1]);
-  pushCone(pineA, 0.8, 0.02, 1.9, 8, 0, 4.3, 0, [1, 1, 1]);
-  const pineMesh = makeMesh(pineA);
-  const rockA = newA();
-  pushBlob(rockA, 1.0, 91, 0.55, [1, 1, 1], 8, 5);
-  const rockMesh = makeMesh(rockA);
-
-  const AUTUMN = [[0.85, 0.55, 0.12], [0.80, 0.35, 0.08], [0.72, 0.44, 0.10], [0.60, 0.24, 0.06], [0.88, 0.62, 0.16]];
-  const PINEC = [0.13, 0.30, 0.14];
-  const trunkInst = makeInstanced(trunkA, 200);
-  const canopyInst = makeInstanced(canopyA, 200);
-  const pineInst = makeInstanced(pineA, 200);
-  const rockInst = makeInstanced(rockA, 120);
-  (function place() {
-    let nt = 0, nc = 0, np = 0, nr = 0;
-    let tries = 0;
-    while (tries < 4000 && (nt < 62 || np < 62)) {
-      tries++;
-      const x = lerp(-46, 16, rnd()), z = lerp(-115, 120, rnd());
-      const dR = distToRoad(x, z);
-      if (dR < 7.5) continue;
-      if (distToPoly(RIVER, x, z) < 12) continue;
-      const h = terrainH(x, z);
-      if (h > 30) continue;
-      const e = 1.2;
-      const slope = (Math.abs(terrainH(x + e, z) - terrainH(x - e, z)) + Math.abs(terrainH(x, z + e) - terrainH(x, z - e))) / (2 * e);
-      if (slope > 0.62) continue;
-      const sc = 0.8 + rnd() * 0.9;
-      if (rnd() < 0.52) { // broadleaf
-        if (nt >= 62) continue;
-        trunkInst.A[nt * 3] = x; trunkInst.A[nt * 3 + 1] = h - 0.1; trunkInst.A[nt * 3 + 2] = z;
-        trunkInst.B[nt * 4] = sc; trunkInst.B[nt * 4 + 1] = rnd() * 6.28; trunkInst.B[nt * 4 + 2] = 0; trunkInst.B[nt * 4 + 3] = 0;
-        trunkInst.C[nt * 3] = 1; trunkInst.C[nt * 3 + 1] = 1; trunkInst.C[nt * 3 + 2] = 1;
-        canopyInst.A[nc * 3] = x; canopyInst.A[nc * 3 + 1] = h + 3.1 * sc; canopyInst.A[nc * 3 + 2] = z;
-        canopyInst.B[nc * 4] = sc * (1.5 + rnd() * 0.5); canopyInst.B[nc * 4 + 1] = rnd() * 6.28; canopyInst.B[nc * 4 + 2] = 0; canopyInst.B[nc * 4 + 3] = 0;
-        const t = AUTUMN[(rnd() * AUTUMN.length) | 0];
-        canopyInst.C[nc * 3] = t[0]; canopyInst.C[nc * 3 + 1] = t[1]; canopyInst.C[nc * 3 + 2] = t[2];
-        nt++; nc++;
-      } else { // pine
-        if (np >= 62) continue;
-        pineInst.A[np * 3] = x; pineInst.A[np * 3 + 1] = h - 0.1; pineInst.A[np * 3 + 2] = z;
-        pineInst.B[np * 4] = sc * (0.9 + rnd() * 0.5); pineInst.B[np * 4 + 1] = rnd() * 6.28; pineInst.B[np * 4 + 2] = 0; pineInst.B[np * 4 + 3] = 0;
-        const j = 0.85 + rnd() * 0.3;
-        pineInst.C[np * 3] = PINEC[0] * j; pineInst.C[np * 3 + 1] = PINEC[1] * j; pineInst.C[np * 3 + 2] = PINEC[2] * j;
-        np++;
-      }
+    // mist plume at waterfall base
+    if (Math.random() < 0.5) {
+      spawn(mistPool, 22 + Math.random() * 4, -0.5 + Math.random() * 1.5, 50 + Math.random() * 12,
+        (Math.random() - 0.5) * 0.4, 0.7 + Math.random() * 0.5, (Math.random() - 0.5) * 0.4,
+        3.5 + Math.random() * 2.0, 1.3 + Math.random() * 0.9, 2);
     }
-    trunkInst.upload(nt); canopyInst.upload(nc); pineInst.upload(np);
-    tries = 0;
-    while (tries < 2500 && nr < 64) {
-      tries++;
-      const x = lerp(-70, 60, rnd()), z = lerp(-110, 130, rnd());
-      if (distToRoad(x, z) < 5.5) continue;
-      const h = terrainH(x, z);
-      if (h < -1.0) continue;
-      const nearCliff = x < -40 || (x > 18 && x < 50 && z > 36 && z < 95) || distToPoly(RIVER, x, z) < 14;
-      if (!nearCliff && rnd() < 0.7) continue;
-      const sc = 0.5 + rnd() * 1.6;
-      rockInst.A[nr * 3] = x; rockInst.A[nr * 3 + 1] = h + sc * 0.2; rockInst.A[nr * 3 + 2] = z;
-      rockInst.B[nr * 4] = sc; rockInst.B[nr * 4 + 1] = rnd() * 6.28; rockInst.B[nr * 4 + 2] = 0; rockInst.B[nr * 4 + 3] = 0;
-      const g = 0.26 + rnd() * 0.14;
-      rockInst.C[nr * 3] = g; rockInst.C[nr * 3 + 1] = g * 0.90; rockInst.C[nr * 3 + 2] = g * 0.80;
-      nr++;
+    let n = 0;
+    for (const p of dustPool.p) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) continue;
+      p.vx *= (1 - 1.6 * dt); p.vz *= (1 - 1.6 * dt); p.vy *= (1 - 0.6 * dt);
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      const k = 1 - p.life / p.tl;
+      const sz = p.sz * (0.6 + k * 1.7);
+      const i = n;
+      dustPool.inst.A[i*3] = p.x; dustPool.inst.A[i*3+1] = p.y; dustPool.inst.A[i*3+2] = p.z;
+      dustPool.inst.B[i*4] = sz; dustPool.inst.B[i*4+1] = p.ph || 0; dustPool.inst.B[i*4+2] = (p.life / p.tl); dustPool.inst.B[i*4+3] = p.kind;
+      if (!p.ph) p.ph = Math.random() * 6.28;
+      dustPool.inst.B[i*4+1] = p.ph + k * 2.5; // spin over life
+      const g = 0.40 + 0.10 * (1 - k);
+      dustPool.inst.C[i*3] = g * (1 - 0.25 * W.wetness);
+      dustPool.inst.C[i*3+1] = g * 0.80;
+      dustPool.inst.C[i*3+2] = g * 0.62;
+      n++;
     }
-    rockInst.upload(nr);
-  })();
-
-  // ---------- sky dome ----------
-  const SKY = newA();
-  pushBlob(SKY, 600, 5, 0.0, [1, 1, 1], 16, 10);
-  const skyMesh = makeMesh(SKY);
-
-  // ---------- truck ----------
-  const TR = newA();
-  const ORANGE = [0.80, 0.30, 0.06], DARK = [0.12, 0.12, 0.13], STEEL = [0.42, 0.44, 0.46];
-  const BARK = [0.42, 0.28, 0.16], WOOD = [0.72, 0.52, 0.30], GLASS = [0.25, 0.32, 0.38];
-  // tractor
-  pushBox(TR, 2.4, 1.9, 2.4, 0, 2.0, 1.1, ORANGE);                 // cab
-  pushBox(TR, 2.3, 0.9, 0.12, 0, 2.35, 2.32, GLASS);               // windshield
-  pushBox(TR, 2.2, 1.35, 2.4, 0, 1.35, 3.6, ORANGE);               // hood
-  pushBox(TR, 2.0, 0.7, 0.1, 0, 1.25, 4.82, DARK);                 // grille
-  pushBox(TR, 2.5, 0.35, 0.3, 0, 0.62, 4.9, STEEL);                // bumper
-  pushCyl(TR, 0.09, 2.6, 6, -1.05, 2.6, -0.35, STEEL, 'y');        // stacks
-  pushCyl(TR, 0.09, 2.6, 6, 1.05, 2.6, -0.35, STEEL, 'y');
-  pushBox(TR, 2.5, 0.5, 6.6, 0, 1.05, -0.4, DARK);                 // tractor frame
-  // trailer bed
-  pushBox(TR, 2.6, 0.30, 7.6, 0, 1.15, -4.6, [0.20, 0.16, 0.13]);  // flatbed
-  pushBox(TR, 2.6, 0.9, 0.18, 0, 1.5, -8.4, DARK);                 // headboard
-  // log stack (rows along z)
-  const logRows = [[-0.75, -0.375, 0, 0.375, 0.75], [-0.56, -0.19, 0.19, 0.56], [-0.375, 0, 0.375], [-0.19, 0.19]];
-  let rowI = 0;
-  for (const row of logRows) {
-    const y = 1.55 + rowI * 0.62;
-    for (const lx of row) {
-      const r = 0.30 + rnd() * 0.05;
-      pushCyl(TR, r, 7.0 + rnd() * 0.6, 9, lx, y, -4.5 + (rnd() - 0.5) * 0.3, BARK, 'z');
-      pushCyl(TR, r * 0.92, 0.06, 9, lx, y, -4.5 + 3.6, WOOD, 'z'); // end caps (front/back approx)
-      pushCyl(TR, r * 0.92, 0.06, 9, lx, y, -4.5 - 3.6, WOOD, 'z');
-    }
-    rowI++;
+    dustPool.inst.upload(n);
+    dustN = n;
   }
-  const truckMesh = makeMesh(TR);
-  // wheels
-  const WH = newA();
-  pushCyl(WH, 0.56, 0.42, 12, 0, 0, 0, [0.09, 0.09, 0.10], 'x');
-  pushCyl(WH, 0.24, 0.46, 8, 0, 0, 0, [0.38, 0.38, 0.40], 'x');
-  const wheelMesh = makeMesh(WH);
-  const WHEELS = [
-    [1.15, 0.56, 3.3], [-1.15, 0.56, 3.3],       // front steer
-    [1.15, 0.56, -0.6], [-1.15, 0.56, -0.6],     // tractor drive
-    [1.15, 0.56, -1.3], [-1.15, 0.56, -1.3],
-    [1.2, 0.56, -5.6], [-1.2, 0.56, -5.6],       // trailer tandems
-    [1.2, 0.56, -6.5], [-1.2, 0.56, -6.5],
-  ];
-  // emissive headlight quads (box, color >1 for bloom)
-  const HL = newA();
-  pushBox(HL, 0.34, 0.22, 0.1, -0.72, 1.05, 4.86, [5.5, 4.2, 2.2]);
-  pushBox(HL, 0.34, 0.22, 0.1, 0.72, 1.05, 4.86, [5.5, 4.2, 2.2]);
-  const hlMesh = makeMesh(HL);
+  // ---------------- scene shader (splat terrain / road / alpha cards / stone / trunk) ----------------
+  const progScene = (() => {
+    const vs = PREC + `
+      layout(location=0) in vec3 aPos; layout(location=1) in vec3 aCol;
+      layout(location=2) in vec3 aNor; layout(location=3) in vec2 aUv;
+      layout(location=4) in vec3 iPos; layout(location=5) in vec4 iData; layout(location=6) in vec3 iTint;
+      uniform mat4 uVP, uModel; uniform int uUseInst;
+      out vec3 vW; out vec3 vC; out vec3 vN; out vec2 vUv; out vec3 vTint;
+      void main() {
+        vec3 p = aPos; vec3 n = aNor;
+        if (uUseInst == 1) {
+          float c = cos(iData.y), s = sin(iData.y);
+          mat3 rot = mat3(c, 0, -s, 0, 1, 0, s, 0, c);
+          p = rot * (p * iData.x) + iPos;
+          n = rot * n;
+        }
+        vec4 w = uModel * vec4(p, 1.0);
+        vW = w.xyz; vC = aCol; vN = normalize((uModel * vec4(n, 0.0)).xyz);
+        vUv = aUv; vTint = uUseInst == 1 ? iTint : vec3(1.0);
+        gl_Position = uVP * w;
+      }`;
+    const fs = PREC + `
+      in vec3 vW; in vec3 vC; in vec3 vN; in vec2 vUv; in vec3 vTint; out vec4 o;
+      uniform int uMode; // 0 terrain, 1 road, 2 card, 3 stone, 4 trunk, 5 emissive
+      uniform float uAlphaTest;
+      uniform vec3 uCam, uSunDir, uSunC, uHemiSky, uHemiGround, uFog, uSpotPos, uSpotDir, uSpotC;
+      uniform float uT, uWet;
+      uniform sampler2D uTexA, uTexB, uTexC, uNrmA, uNrmB;
+      float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n2(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h21(i), h21(i + vec2(1, 0)), u.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), u.x), u.y); }
+      float sstep(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+      vec3 light(vec3 N, vec3 V, vec3 base, float rough, float metal) {
+        vec3 L = normalize(uSunDir);
+        float ndl = max(dot(N, L), 0.0);
+        vec3 hemi = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
+        vec3 col = base * (hemi * 0.55 + uSunC * ndl * 0.9);
+        vec3 sd = uSpotPos - vW; float sdist = length(sd); sd /= max(sdist, 1e-4);
+        float cone = smoothstep(0.86, 0.955, dot(sd, uSpotDir));
+        col += base * uSpotC * cone / (1.0 + 0.018 * sdist * sdist) * max(dot(N, -sd), 0.0) * 2.0;
+        vec3 H = normalize(L + V);
+        col += uSunC * pow(max(dot(N, H), 0.0), mix(16.0, 90.0, 1.0 - rough)) * mix(0.15, 1.2, metal) * ndl;
+        return col;
+      }
+      void main() {
+        vec3 N = normalize(vN);
+        vec3 V = normalize(uCam - vW);
+        vec4 o4;
+        if (uMode == 5) {
+          float fd = length(uCam - vW);
+          o4 = vec4(vC * vTint, 1.0);
+          o = vec4(mix(o4.rgb, uFog, (1.0 - exp(-fd * 0.0030)) * 0.3), 1.0);
+          return;
+        }
+        if (uMode == 2) {
+          vec4 t = texture(uTexA, vUv);
+          if (t.a < uAlphaTest) discard;
+          vec3 base = t.rgb * vTint * vC;
+          vec3 L = normalize(uSunDir);
+          float wrap = max(dot(N, L) * 0.5 + 0.5, 0.0);          // backlight transmission
+          vec3 col = base * (mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5) * 0.5 + uSunC * wrap * 0.85);
+          col += base * uSunC * pow(max(dot(-V, L), 0.0), 3.0) * 0.35;  // translucency glow
+          float fd = length(uCam - vW);
+          col = mix(col, uFog, 1.0 - exp(-fd * 0.0030));
+          o = vec4(col, 1.0);
+          return;
+        }
+        vec3 base = vC * vTint;
+        float rough = 0.8, metal = 0.0;
+        vec3 nrm = vec3(0, 1, 0);
+        if (uMode == 0) {
+          // splat: grass / soil / rock by slope+height, strata on cliffs, snow line
+          float slope = 1.0 - N.y;
+          vec3 g = texture(uTexA, vUv).rgb;
+          vec3 s = texture(uTexB, vUv * 1.7).rgb;
+          vec3 r = texture(uTexC, vUv * 2.3).rgb;
+          vec3 st = texture(uTexC, vUv * 0.9).rgb * vec3(1.0, 0.93, 0.84);
+          float wg = sstep(0.45, 0.18, slope) * (1.0 - sstep(20.0, 30.0, vW.y));
+          float ws = (1.0 - wg) * sstep(0.55, 0.3, n2(vW.xz * 0.05));
+          float wr = clamp(1.0 - wg - ws, 0.0, 1.0);
+          base = g * wg + s * ws + r * wr;
+          base = mix(base, st, sstep(0.35, 0.6, slope));
+          nrm = normalize((texture(uNrmA, vUv * 1.5).xyz * 2.0 - 1.0) * 0.35 + vec3(0.0, 1.0, 0.0));
+          float snow = smoothstep(30.0, 42.0, vW.y) * (1.0 - smoothstep(0.45, 0.7, slope));
+          base = mix(base, vec3(0.95, 0.96, 1.0) * (0.9 + 0.2 * n2(vW.xz * 0.6)), snow);
+          rough = 0.85;
+        } else if (uMode == 1) {
+          vec4 t = texture(uTexA, vUv);
+          base *= t.rgb;
+          nrm = normalize((texture(uNrmA, vUv * 2.0).xyz * 2.0 - 1.0) + vec3(0, 1.4, 0));
+          // puddles + wet sheen driven by weather wetness
+          float pud = sstep(0.62, 0.75, n2(vW.xz * 0.35 + 7.0)) * uWet;
+          base = mix(base, base * 0.35, pud);
+          rough = mix(0.8, 0.12, pud * uWet);
+          metal = pud * 0.4;
+        } else if (uMode == 3) {
+          base *= texture(uTexA, vUv).rgb;
+          nrm = normalize((texture(uNrmA, vUv).xyz * 2.0 - 1.0) + vec3(0, 1.2, 0));
+          rough = 0.85;
+        } else {
+          base *= texture(uTexA, vUv * vec2(1.0, 0.6)).rgb;
+          rough = 0.8;
+        }
+        vec3 col = light(nrm, V, base, rough, metal);
+        float fd = length(uCam - vW);
+        col = mix(col, uFog, 1.0 - exp(-fd * 0.0030));
+        o = vec4(col, 1.0);
+      }
+    `;
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < nu; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+    return { p, u };
+  })();
 
-  // ---------- dust particles ----------
-  const PQ = newA();
-  PQ.pos = [-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0];
-  PQ.nor = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1];
-  PQ.col = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
-  PQ.uv = [0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1];
-  const partMesh = makeMesh(PQ);
-  const PMAX = 260;
-  const partInst = makeInstanced(PQ, PMAX);
-  const parts = [];
-  for (let i = 0; i < PMAX; i++) parts.push({ life: 0, age: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 1, rot: 0, seed: 0 });
-  let partCursor = 0, spawnAcc = 0;
+  // ---------------- cameras: follow cycle + free orbit + preset table ----------------
+  const cam = {
+    mode: 'follow',        // follow | iso | tactical | close | free
+    orbitYaw: 0.6, orbitPitch: 0.35, orbitDist: 18,
+    eye: [0, 8, -20], look: [0, 2, 0],
+    t: 0,
+  };
+  const CAM_PRESETS = {
+    iso: { yaw: 0.7, pitch: 0.62, dist: 52 },
+    tactical: { yaw: -0.5, pitch: 0.95, dist: 26 },
+    close: { yaw: 2.6, pitch: 0.14, dist: 8.5 },
+  };
+  function camCyclePhase(t) {
+    const c = t % 26;
+    if (c < 9) return 0;
+    if (c < 12) return (c - 9) / 3;
+    if (c < 21) return 1;
+    if (c < 24) return 1 - (c - 21) / 3;
+    return 0;
+  }
+  function updateCamera(dt) {
+    cam.t += dt;
+    const F = truck.F, R = roadRight(truck.s);
+    const tp = truck.pos;
+    const ph = camCyclePhase(cam.t);
+    const oblique = v3.add(v3.add(v3.add(tp, v3.scl(F, 13)), v3.scl(R, 8.5)), [0, 6, 0]);
+    const front = v3.add(v3.add(tp, v3.scl(F, 15.5)), [0, 2.7, 0]);
+    const eBlend = v3.lerp(oblique, front, ph);
+    const lBlend = v3.add(tp, [0, 1.6, 0]);
+    if (cam.mode === 'follow') { cam.eye = eBlend; cam.look = lBlend; }
+    else if (cam.mode === 'free' || CAM_PRESETS[cam.mode]) {
+      const pr = CAM_PRESETS[cam.mode] || { yaw: cam.orbitYaw, pitch: cam.orbitPitch, dist: cam.orbitDist };
+      const yaw = cam.mode === 'free' ? cam.orbitYaw : pr.yaw;
+      const pitch = cam.mode === 'free' ? cam.orbitPitch : pr.pitch;
+      const dist = cam.mode === 'free' ? cam.orbitDist : pr.dist;
+      const cy = Math.cos(pitch), sy = Math.sin(pitch);
+      cam.eye = [
+        tp[0] + Math.sin(yaw) * cy * dist,
+        tp[1] + sy * dist + 1.5,
+        tp[2] + Math.cos(yaw) * cy * dist,
+      ];
+      cam.look = v3.add(tp, [0, 1.4, 0]);
+    }
+  }
+  // input: orbit drag + wheel zoom + keys
+  let dragging = false, lastX = 0, lastY = 0;
+  cv.addEventListener('pointerdown', (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; cam.mode = 'free'; });
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    cam.orbitYaw += (e.clientX - lastX) * 0.006;
+    cam.orbitPitch = clamp(cam.orbitPitch + (e.clientY - lastY) * 0.004, 0.05, 1.35);
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  window.addEventListener('pointerup', () => { dragging = false; });
+  cv.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    cam.orbitDist = clamp(cam.orbitDist * (1 + Math.sign(e.deltaY) * 0.12), 4, 120);
+    if (cam.mode !== 'free') cam.mode = 'free';
+  }, { passive: false });
+  let paused = false;
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k >= '1' && k <= '9') setWeather(WEATHER_ORDER[parseInt(k, 10) - 1]);
+    else if (k === 'v') weatherAuto = !weatherAuto;
+    else if (k === 'c') {
+      const order = ['follow', 'iso', 'tactical', 'close'];
+      cam.mode = order[(order.indexOf(cam.mode) + 1) % order.length];
+    } else if (k === 'q') cycleQuality(1);
+    else if (k === 'p') paused = !paused;
+    else if (k === 'f') cam.mode = 'free';
+  });
 
-  // ---------- FBO + post targets ----------
-  function makeTex(w, h) {
-    const t = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, t);
+  // ---------------- particle billboard shader (dust/splash/mist/ripple/mud) ----------------
+  const progPart = (() => {
+    const vs = PREC + `
+      layout(location=0) in vec3 aPos; layout(location=4) in vec3 iPos; layout(location=5) in vec4 iData; layout(location=6) in vec3 iTint;
+      uniform mat4 uVP; uniform vec3 uRight, uUp; uniform float uStretch;
+      out vec2 vUv; out float vFade; out float vKind; out vec3 vTint; out float vSpin;
+      void main() {
+        vec2 c = aPos.xz;             // quad in XZ, rotated by spin in FS via uv
+        vec3 w = iPos + uRight * (c.x * iData.x) + uUp * (c.y * iData.x * uStretch);
+        vUv = aPos.xz + 0.5; vFade = iData.z; vKind = iData.w; vTint = iTint; vSpin = iData.y;
+        gl_Position = uVP * vec4(w, 1.0);
+      }`;
+    const fs = PREC + `
+      in vec2 vUv; in float vFade; in float vKind; in vec3 vTint; in float vSpin; out vec4 o;
+      uniform vec3 uFog;
+      float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n2(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h21(i), h21(i + vec2(1, 0)), u.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), u.x), u.y); }
+      float sstep(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+      void main() {
+        vec2 p = vUv - 0.5;
+        float c = cos(vSpin), s = sin(vSpin);
+        p = mat2(c, -s, s, c) * p;
+        float d = length(p) * 2.0;
+        vec3 col = vTint;
+        float alpha;
+        if (vKind < 0.5) {           // dust puff
+          float n = n2(vUv * 3.0 + vSpin * 0.3);
+          alpha = sstep(1.0, 0.2, d + n * 0.35) * vFade * 0.42;
+        } else if (vKind < 1.5) {    // splash droplet
+          alpha = sstep(0.5, 0.1, d) * vFade * 0.8;
+          col = vec3(0.75, 0.78, 0.80);
+        } else if (vKind < 2.5) {    // mist plume
+          float n = n2(vUv * 2.0 + vSpin * 0.2);
+          alpha = sstep(1.0, 0.1, d + n * 0.4) * vFade * 0.10;
+          col = vec3(0.88, 0.90, 0.92);
+        } else if (vKind < 3.5) {    // ripple ring
+          float ring = sstep(0.75, 0.9, d) * sstep(1.0, 0.92, d);
+          alpha = ring * vFade * 0.5;
+          col = vec3(0.85, 0.87, 0.88);
+        } else {                     // mud splat
+          alpha = sstep(0.8, 0.3, d) * vFade * 0.6;
+          col = vec3(0.30, 0.24, 0.18);
+        }
+        if (alpha < 0.01) discard;
+        o = vec4(col, alpha);
+      }`;
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < nu; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+    return { p, u };
+  })();
+
+  // ---------------- post-processing programs ----------------
+  const quadA = newA();
+  pushQuad(quadA, [[-1, 0, -1], [1, 0, -1], [1, 0, 1]], [0, 1, 0], [1, 1, 1], [[0, 0], [2, 0], [1, 2]]);
+  // fullscreen triangle via 3-vert quad mesh (UV 0..2 clipped)
+  const fsMesh = (() => {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    const b2 = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b2);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 2, 0, 0, 2]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+    return { vao };
+  })();
+  function postProg(fsSrc) {
+    const vs = PREC + `
+      layout(location=0) in vec3 aPos; layout(location=3) in vec2 aUv;
+      out vec2 vUv;
+      void main() { vUv = aUv; gl_Position = vec4(aPos.xy, 0.0, 1.0); }`;
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, PREC + fsSrc]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < nu; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+    return { p, u };
+  }
+  const progBright = postProg(`
+    in vec2 vUv; out vec4 o;
+    uniform sampler2D uTex; uniform float uThresh;
+    void main() {
+      vec3 c = texture(uTex, vUv).rgb;
+      float l = dot(c, vec3(0.299, 0.587, 0.114));
+      o = vec4(c * smoothstep(uThresh, uThresh + 0.35, l), 1.0);
+    }`);
+  const progBlur = postProg(`
+    in vec2 vUv; out vec4 o;
+    uniform sampler2D uTex; uniform vec2 uDir;
+    void main() {
+      vec3 s = vec3(0.0);
+      s += texture(uTex, vUv - uDir * 4.0).rgb * 0.051;
+      s += texture(uTex, vUv - uDir * 3.0).rgb * 0.091;
+      s += texture(uTex, vUv - uDir * 2.0).rgb * 0.122;
+      s += texture(uTex, vUv - uDir * 1.0).rgb * 0.153;
+      s += texture(uTex, vUv).rgb * 0.164;
+      s += texture(uTex, vUv + uDir * 1.0).rgb * 0.153;
+      s += texture(uTex, vUv + uDir * 2.0).rgb * 0.122;
+      s += texture(uTex, vUv + uDir * 3.0).rgb * 0.091;
+      s += texture(uTex, vUv + uDir * 4.0).rgb * 0.051;
+      o = vec4(s, 1.0);
+    }`);
+  const progKuw = postProg(`
+    in vec2 vUv; out vec4 o;
+    uniform sampler2D uTex; uniform vec2 uPx;
+    void main() {
+      vec3 m0 = vec3(0.0), m1 = vec3(0.0); float v0 = 1e9, v1 = 1e9;
+      // 4 quadrant 3x3 kuwahara (registered: 3x3 quadrants instead of 5x5 kernel)
+      for (int q = 0; q < 4; q++) {
+        vec2 off = vec2(q == 1 || q == 3 ? 1.0 : -1.0, q >= 2 ? 1.0 : -1.0);
+        vec3 sum = vec3(0.0); vec3 sum2 = vec3(0.0);
+        for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) {
+          vec3 c = texture(uTex, vUv + (off + vec2(float(i), float(j))) * uPx).rgb;
+          sum += c; sum2 += c * c;
+        }
+        vec3 mu = sum / 9.0;
+        float vr = dot(sum2 / 9.0 - mu * mu, vec3(1.0));
+        if (vr < v0) { v1 = v0; v0 = vr; m1 = m0; m0 = mu; } else if (vr < v1) { v1 = vr; m1 = mu; }
+      }
+      o = vec4(mix(m0, m1, 0.35), 1.0);
+    }`);
+  const progMask = (() => {
+    const vs = PREC + `
+      layout(location=0) in vec3 aPos;
+      uniform mat4 uVP, uModel;
+      void main() { gl_Position = uVP * uModel * vec4(aPos, 1.0); }`;
+    const fs = PREC + `out vec4 o; void main() { o = vec4(1.0, 0.0, 0.0, 1.0); }`;
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {};
+    const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < nu; i++) { const info = gl.getActiveUniform(p, i); u[info.name] = gl.getUniformLocation(p, info.name); }
+    return { p, u };
+  })();
+  // composite: ACES + exposure + grade + vignette + bloom + SSR(mask) + DOF + lens rain + tyndall
+  const progComp = postProg(`
+    in vec2 vUv; out vec4 o;
+    uniform sampler2D uScene, uBloom, uDepth, uMask;
+    uniform vec3 uFog, uSunC;
+    uniform vec2 uSunScreen;
+    uniform vec2 uRes;
+    uniform float uExp, uBloomI, uTyndall, uTime, uRainOp, uFocus, uCocMax, uPaused;
+    uniform int uGrade, uSSR, uKuh;
+    uniform mat4 uInvVP, uVP; uniform vec3 uCam;
+    float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float n2(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(mix(h21(i), h21(i + vec2(1, 0)), u.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), u.x), u.y); }
+    float sstep(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
+    vec3 aces(vec3 x) {
+      return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    }
+    void main() {
+      vec2 uv = vUv;
+      // DOF: circle of confusion from linear depth, 6-tap disk
+      float dz = texture(uDepth, uv).x;
+      vec4 vp = uInvVP * vec4(uv * 2.0 - 1.0, dz * 2.0 - 1.0, 1.0);
+      float dist = length(vp.xyz / vp.w - uCam);
+      float coc = clamp(abs(dist - uFocus) / (uFocus * 0.9 + 6.0), 0.0, 1.0) * uCocMax * (1.0 + uPaused * 1.2);
+      vec3 col = texture(uScene, uv).rgb;
+      if (coc > 0.02) {
+        vec3 acc = col; float wsum = 1.0;
+        for (int i = 0; i < 6; i++) {
+          float a = float(i) * 1.0472;
+          vec2 off = vec2(cos(a), sin(a)) * coc * 0.012;
+          acc += texture(uScene, uv + off).rgb; wsum += 1.0;
+        }
+        col = acc / wsum;
+      }
+      // SSR masked by water mask: reflect ray, march scene depth
+      float mask = texture(uMask, uv).r;
+      if (uSSR == 1 && mask > 0.5) {
+        vec4 wp = uInvVP * vec4(uv * 2.0 - 1.0, dz * 2.0 - 1.0, 1.0);
+        vec3 wpos = wp.xyz / wp.w;
+        vec3 V = normalize(uCam - wpos);
+        vec3 R = reflect(-V, vec3(0.0, 1.0, 0.0));
+        vec3 sp = wpos + vec3(0.0, 0.15, 0.0);
+        vec3 acc = vec3(0.0); float wsum = 0.0;
+        for (int i = 0; i < 12; i++) {
+          sp += R * 1.1;
+          vec4 clip = uVP * vec4(sp, 1.0);
+          if (clip.w <= 0.0) break;
+          vec2 suv = (clip.xy / clip.w) * 0.5 + 0.5;
+          if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
+          float sdz = texture(uDepth, suv).x;
+          vec4 wp2 = uInvVP * vec4(suv * 2.0 - 1.0, sdz * 2.0 - 1.0, 1.0);
+          vec3 wpos2 = wp2.xyz / wp2.w;
+          if (length(sp - uCam) >= length(wpos2 - uCam) - 0.35) {
+            float w = 1.0 - float(i) / 12.0;
+            acc += texture(uScene, suv).rgb * w;
+            wsum += w;
+            break;
+          }
+        }
+        if (wsum > 0.0) col += (acc / wsum) * 0.5 * mask;
+      }
+      // tyndall godray: radial bands from sun screen position
+      vec2 sd = uv - uSunScreen;
+      float rr = length(sd);
+      float ang = atan(sd.y, sd.x);
+      float shaft = pow(max(0.0, 1.0 - rr * 1.4), 2.0) * (0.35 + 0.65 * n2(vec2(ang * 3.0, uTime * 0.15))) * uTyndall;
+      col += uSunC * shaft * 0.10;
+      // bloom
+      col += texture(uBloom, uv).rgb * uBloomI;
+      // lens rain streaks
+      if (uRainOp > 0.01) {
+        float st = h21(vec2(floor(uv.x * uRes.x * 0.5), floor(uv.y * 24.0 - uTime * 30.0)));
+        col += vec3(0.6, 0.65, 0.7) * step(0.985, st) * uRainOp * 0.5;
+      }
+      // grade
+      if (uGrade == 1) { col *= vec3(0.92, 1.05, 0.88); }           // VERDANT
+      else if (uGrade == 2) { col *= vec3(1.08, 0.98, 0.86); }      // GOLDEN
+      else if (uGrade == 3) { col = mix(col, col * vec3(1.1, 0.85, 1.15), 0.5); } // CYBER
+      else if (uGrade == 4) { col = mix(vec3(dot(col, vec3(0.33))), col, 0.8); col *= vec3(1.02, 1.0, 0.96); } // FILM
+      else if (uGrade == 5) { float g = dot(col, vec3(0.299, 0.587, 0.114)); col = vec3(g); col = (col - 0.5) * 1.25 + 0.5; } // NOIR
+      // exposure + ACES + vignette + sRGB
+      col *= uExp;
+      col = aces(col);
+      float vg = sstep(1.25, 0.45, length(uv - 0.5) * 1.6);
+      col *= mix(0.72, 1.0, vg);
+      col = pow(col, vec3(1.0 / 2.2));
+      o = vec4(col, 1.0);
+    }`);
+
+  // ---------------- FBOs ----------------
+  function makeFBO(w, h, depth) {
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    return t;
-  }
-  let fbo = null, fboTex = null, fboDep = null, bloomA = null, bloomATex = null, bloomB = null, bloomBTex = null;
-  let bloomFboA = null, bloomFboB = null, W = 0, H = 0;
-  function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-    const w = Math.max(2, Math.floor(canvas.clientWidth * dpr)), h = Math.max(2, Math.floor(canvas.clientHeight * dpr));
-    if (w === W && h === H) return;
-    W = w; H = h;
-    canvas.width = w; canvas.height = h;
-    if (fbo) {
-      gl.deleteFramebuffer(fbo); gl.deleteTexture(fboTex); gl.deleteRenderbuffer(fboDep);
-      gl.deleteFramebuffer(bloomFboA); gl.deleteFramebuffer(bloomFboB);
-      gl.deleteTexture(bloomATex); gl.deleteTexture(bloomBTex);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    let d = null;
+    if (depth) {
+      d = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, d);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, d, 0);
     }
-    fboTex = makeTex(w, h);
-    fboDep = gl.createRenderbuffer();
-    gl.bindRenderbuffer(gl.RENDERBUFFER, fboDep);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
-    fbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fboTex, 0);
-    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, fboDep);
-    const hw = Math.max(2, w >> 1), hh = Math.max(2, h >> 1);
-    bloomATex = makeTex(hw, hh); bloomBTex = makeTex(hw, hh);
-    bloomFboA = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFboA);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, bloomATex, 0);
-    bloomFboB = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFboB);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, bloomBTex, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { fb, tex, depth: d, w, h };
   }
-  window.addEventListener('resize', resize);
+  let fboScene = null, fboMask = null, fboKuw = null, fboA = null, fboB = null;
+  let rw = 0, rh = 0;
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.max(2, Math.round(cv.clientWidth * dpr * qScale()));
+    const h = Math.max(2, Math.round(cv.clientHeight * dpr * qScale()));
+    if (w === rw && h === rh) return;
+    rw = w; rh = h;
+    cv.width = w; cv.height = h;
+    for (const f of [fboScene, fboMask, fboKuw, fboA, fboB]) if (f) { gl.deleteFramebuffer(f.fb); gl.deleteTexture(f.tex); if (f.depth) gl.deleteTexture(f.depth); }
+    fboScene = makeFBO(w, h, true);
+    fboMask = makeFBO(w, h, false);
+    fboKuw = makeFBO(w, h, false);
+    fboA = makeFBO(w >> 1, h >> 1, false);
+    fboB = makeFBO(w >> 1, h >> 1, false);
+  }
 
-  // ---------- lighting / mood (golden hour) ----------
-  const LIGHT_DIR = norm3([-0.48, 0.30, -0.42]);
-  const LIGHT_C = [1.15, 0.72, 0.38];
-  const HEMI_SKY = [0.52, 0.40, 0.36];
-  const HEMI_GND = [0.26, 0.19, 0.12];
-  const FOG_C = [0.80, 0.56, 0.36];
-  const FOG_D = 0.0038;
-  const SKY_HOR = [0.98, 0.62, 0.30], SKY_MID = [0.72, 0.50, 0.42], SKY_ZEN = [0.26, 0.36, 0.56];
-  const SPOT_C = [1.6, 1.25, 0.75];
+  // ---------------- quality tiers + auto ladder + localStorage ----------------
+  const TIERS = {
+    low: { scale: 0.70, kuh: 0, ssr: 0, coc: 0.006 },
+    med: { scale: 0.85, kuh: 1, ssr: 0, coc: 0.008 },
+    high: { scale: 1.00, kuh: 1, ssr: 1, coc: 0.010 },
+  };
+  const TIER_ORDER = ['low', 'med', 'high'];
+  let tier = 1, scaleStep = 1, grade = 2; // default med, GOLDEN grade
+  try {
+    const q = JSON.parse(localStorage.getItem('valleyQ') || 'null');
+    if (q && TIERS[q.tier]) tier = TIER_ORDER.indexOf(q.tier);
+    if (q && typeof q.scaleStep === 'number') scaleStep = clamp(q.scaleStep, 0.55, 1);
+    const g = parseInt(localStorage.getItem('valleyG') || '2', 10);
+    if (g >= 0 && g <= 5) grade = g;
+  } catch (e) { /* storage unavailable: defaults stand */ }
+  function qScale() { return TIERS[TIER_ORDER[tier]].scale * scaleStep; }
+  function saveQ() {
+    try {
+      localStorage.setItem('valleyQ', JSON.stringify({ tier: TIER_ORDER[tier], scaleStep }));
+      localStorage.setItem('valleyG', String(grade));
+    } catch (e) { /* ignore */ }
+  }
+  function cycleQuality(dir) {
+    tier = (tier + (dir || 1) + 3) % 3;
+    scaleStep = 1;
+    saveQ();
+  }
+  let emaMs = 16, hotFrames = 0, coolFrames = 0;
+  function autoLadder(ms) {
+    emaMs = emaMs * 0.92 + ms * 0.08;
+    if (emaMs > 22) { hotFrames++; coolFrames = 0; } else if (emaMs < 12) { coolFrames++; hotFrames = 0; } else { hotFrames = 0; coolFrames = 0; }
+    if (hotFrames > 150) {
+      hotFrames = 0;
+      if (scaleStep > 0.56) scaleStep = Math.max(0.55, scaleStep - 0.15);
+      else if (tier > 0) { tier--; scaleStep = 1; }
+      saveQ();
+    }
+    if (coolFrames > 300) {
+      coolFrames = 0;
+      if (scaleStep < 1) scaleStep = Math.min(1, scaleStep + 0.15);
+      else if (tier < 2) { tier++; }
+      saveQ();
+    }
+  }
 
-  // ---------- animation state ----------
-  const TRUCK_SPEED = 7.0;
-  let truckS = 10.0;
-  let wheelAng = 0;
+  // ---------------- shared uniform wiring ----------------
   let simT = 0;
-  let camFrozen = false;
-  let dbgNoDepth = false, dbgOnly = -1;
-  const camEye = [0, 0, 0], camLook = [0, 0, 0];
-  function camPhase(t) {
-    const c = t % 26;
-    if (c < 9) return 0;
-    if (c < 12) return sstep(9, 12, c);
-    if (c < 21) return 1;
-    if (c < 24) return 1 - sstep(21, 24, c);
-    return 0;
+  function sunDirN() { return v3.nrm(W.dir); }
+  function spotSetup() {
+    const F = truck.F;
+    return {
+      pos: [truck.pos[0] + F[0] * 5.9, truck.pos[1] + 1.55, truck.pos[2] + F[2] * 5.9],
+      dir: v3.nrm([F[0], -0.12, F[2]]),
+      col: [2.2, 1.7, 1.0],
+    };
   }
-  function updateTruck(dt) {
-    truckS += TRUCK_SPEED * dt;
-    if (truckS > ROAD_LEN - 6) { truckS = 8; parts.forEach((p) => { p.life = 0; }); }
-    wheelAng += (TRUCK_SPEED * dt) / 0.56;
-    simT += dt;
-  }
-  function truckMatrix() {
-    const p = roadAt(truckS);
-    const t = roadTan(truckS);
-    const yaw = Math.atan2(t[0], t[2]);
-    return { M: M.mul(M.trs(p[0], 0.0, p[1]), M.rotY(yaw)), F: t, yaw, pos: [p[0], 0, p[1]] };
-  }
-  function spawnDust(dt, tk) {
-    spawnAcc += dt * 80;
-    while (spawnAcc >= 1) {
-      spawnAcc -= 1;
-      const p = parts[partCursor];
-      partCursor = (partCursor + 1) % PMAX;
-      const side = rnd() < 0.5 ? -1 : 1;
-      const rx = tk.F[2] * side, rz = -tk.F[0] * side;
-      p.life = 1.5 + rnd() * 1.3;
-      p.age = 0;
-      p.x = tk.pos[0] - tk.F[0] * 5.6 + rx * 1.15 + (rnd() - 0.5) * 0.4;
-      p.z = tk.pos[2] - tk.F[2] * 5.6 + rz * 1.15 + (rnd() - 0.5) * 0.4;
-      p.y = 0.25;
-      p.vx = -tk.F[0] * (2.2 + rnd() * 2.0) + rx * (0.6 + rnd());
-      p.vz = -tk.F[2] * (2.2 + rnd() * 2.0) + rz * (0.6 + rnd());
-      p.vy = 1.1 + rnd() * 1.3;
-      p.size = 0.5 + rnd() * 0.4;
-      p.rot = rnd() * 6.28;
-      p.seed = rnd();
-    }
-  }
-  function updateDust(dt) {
-    let alive = 0;
-    for (let i = 0; i < PMAX; i++) {
-      const p = parts[i];
-      if (p.life <= 0) { partInst.B[i * 4 + 2] = 0; continue; }
-      p.age += dt;
-      if (p.age >= p.life) { p.life = 0; partInst.B[i * 4 + 2] = 0; continue; }
-      p.x += p.vx * dt; p.z += p.vz * dt; p.y += p.vy * dt;
-      p.vx *= 1 - 0.9 * dt; p.vz *= 1 - 0.9 * dt; p.vy *= 1 - 0.5 * dt;
-      const u = p.age / p.life;
-      partInst.A[i * 3] = p.x; partInst.A[i * 3 + 1] = p.y; partInst.A[i * 3 + 2] = p.z;
-      partInst.B[i * 4] = p.size * (1 + u * 2.6);
-      partInst.B[i * 4 + 1] = p.rot;
-      partInst.B[i * 4 + 2] = Math.sin(Math.PI * clamp(u, 0, 1)) * (1 - u * 0.35);
-      partInst.B[i * 4 + 3] = p.seed;
-      alive++;
-    }
-    partInst.upload(PMAX);
-    return alive;
-  }
-
-  // ---------- draw helpers ----------
   function setSceneUniforms(pr, model) {
-    gl.uniformMatrix4fv(pr.u.uVP, false, new Float32Array(VP));
-    gl.uniformMatrix4fv(pr.u.uModel, false, new Float32Array(model));
-    if (pr.u.uCamPos) gl.uniform3f(pr.u.uCamPos, camEye[0], camEye[1], camEye[2]);
-    if (pr.u.uLightDir) gl.uniform3f(pr.u.uLightDir, LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2]);
-    if (pr.u.uLightC) gl.uniform3f(pr.u.uLightC, LIGHT_C[0], LIGHT_C[1], LIGHT_C[2]);
-    if (pr.u.uHemiSky) gl.uniform3f(pr.u.uHemiSky, HEMI_SKY[0], HEMI_SKY[1], HEMI_SKY[2]);
-    if (pr.u.uHemiGround) gl.uniform3f(pr.u.uHemiGround, HEMI_GND[0], HEMI_GND[1], HEMI_GND[2]);
-    if (pr.u.uFogC) gl.uniform3f(pr.u.uFogC, FOG_C[0], FOG_C[1], FOG_C[2]);
-    if (pr.u.uFogD) gl.uniform1f(pr.u.uFogD, FOG_D);
-    if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simT);
+    const u = pr.u;
+    gl.uniformMatrix4fv(u.uVP, false, new Float32Array(VP));
+    gl.uniformMatrix4fv(u.uModel, false, new Float32Array(model || M.ident()));
+    gl.uniform1i(u.uUseInst, 0);
+    gl.uniform3fv(u.uCam, cam.eye);
+    gl.uniform3fv(u.uSunDir, sunDirN());
+    gl.uniform3fv(u.uSunC, W.col);
+    gl.uniform3fv(u.uHemiSky, W.hemiSky);
+    gl.uniform3fv(u.uHemiGround, W.hemiGround);
+    gl.uniform3fv(u.uFog, W.fogCol);
+    const sp = spotSetup();
+    gl.uniform3fv(u.uSpotPos, sp.pos);
+    gl.uniform3fv(u.uSpotDir, sp.dir);
+    gl.uniform3fv(u.uSpotC, sp.col);
+    gl.uniform1f(u.uT, simT);
+    gl.uniform1f(u.uWet, W.wetness);
   }
-  function drawMesh(mesh, model, mode, pr) {
-    const p = pr || progScene;
-    setSceneUniforms(p, model);
-    if (p.u.uMode) gl.uniform1i(p.u.uMode, mode);
-    gl.bindVertexArray(mesh.vao);
-    if (mesh.indexed) gl.drawElements(gl.TRIANGLES, mesh.count, mesh.type, 0);
-    else gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+  function bindTex(unit, tex) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex); }
+  function sceneTexSetup(pr, mode, texA, texB, texC, nrmA) {
+    const u = pr.u;
+    gl.uniform1i(u.uMode, mode);
+    bindTex(0, texA || TX.grass.alb);
+    bindTex(1, texB || TX.soil.alb);
+    bindTex(2, texC || TX.rock.alb);
+    bindTex(3, nrmA || TX.rock.nrm);
+    gl.uniform1i(u.uTexA, 0); gl.uniform1i(u.uTexB, 1); gl.uniform1i(u.uTexC, 2); gl.uniform1i(u.uNrmA, 3);
+    if (u.uNrmB) gl.uniform1i(u.uNrmB, 3);
+    if (u.uAlphaTest) gl.uniform1f(u.uAlphaTest, mode === 2 ? 0.45 : 0.0);
   }
-  function drawInst(mesh, inst, model, mode, pr) {
-    const p = pr || progSceneI;
-    gl.useProgram(p.p);
-    setSceneUniforms(p, model);
-    if (p.u.uMode) gl.uniform1i(p.u.uMode, mode);
-    gl.bindVertexArray(inst.vao); // instance attrs live on the makeInstanced VAO, not the plain mesh VAO
-    if (inst.n <= 0) return;
-    if (mesh.indexed) gl.drawElementsInstanced(gl.TRIANGLES, mesh.count, mesh.type, 0, inst.n);
-    else gl.drawArraysInstanced(gl.TRIANGLES, 0, mesh.count, inst.n);
+  function drawMesh(mesh) { gl.bindVertexArray(mesh.vao); gl.drawArrays(gl.TRIANGLES, 0, mesh.count); }
+  function drawInst(mesh, inst) {
+    gl.uniform1i(progScene.u.uUseInst, 1);
+    gl.bindVertexArray(inst.vao);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, mesh.count, inst.n);
+    gl.uniform1i(progScene.u.uUseInst, 0);
   }
 
   let VP = M.ident();
+  let camFrozen = false;
+
+  // ---------------- render ----------------
   function render(dt) {
     resize();
-    updateTruck(dt);
-    const tk = truckMatrix();
-    spawnDust(dt, tk);
-    const alive = updateDust(dt);
-    // camera: oblique-front follow -> front-centered blend
-    const b = camPhase(simT);
-    const right = [tk.F[2], 0, -tk.F[0]];
-    if (!camFrozen) {
-      const off1 = [tk.F[0] * 13 + right[0] * 8.5, 6.0, tk.F[2] * 13 + right[2] * 8.5];
-      const off2 = [tk.F[0] * 15.5, 2.7, tk.F[2] * 15.5];
-      camEye[0] = tk.pos[0] + lerp(off1[0], off2[0], b);
-      camEye[1] = lerp(off1[1], off2[1], b) + 1.2;
-      camEye[2] = tk.pos[2] + lerp(off1[2], off2[2], b);
-      camLook[0] = tk.pos[0] + lerp(tk.F[0] * 2.5, 0, b);
-      camLook[1] = lerp(1.6, 1.5, b);
-      camLook[2] = tk.pos[2] + lerp(tk.F[2] * 2.5, 0, b);
-    }
-    const proj = M.persp(0.94, W / H, 0.5, 900);
-    const view = M.lookAt(camEye, camLook, [0, 1, 0]);
+    if (!camFrozen) updateCamera(dt);
+    const asp = rw / rh;
+    const proj = M.persp(1.05, asp, 0.3, 900);
+    const view = M.lookAt(cam.eye, cam.look, [0, 1, 0]);
     VP = M.mul(proj, view);
-    const spotPos = [tk.pos[0] + tk.F[0] * 4.9, 1.15, tk.pos[2] + tk.F[2] * 4.9];
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.viewport(0, 0, W, H);
-    gl.clearColor(FOG_C[0], FOG_C[1], FOG_C[2], 1);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboScene.fb);
+    gl.viewport(0, 0, rw, rh);
+    gl.clearColor(0.5, 0.5, 0.5, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
-    gl.disable(gl.BLEND);
-    const want = (m) => dbgOnly < 0 || dbgOnly === m;
-    if (dbgNoDepth) gl.disable(gl.DEPTH_TEST);
-    // sky
-    if (want(9)) {
-    gl.useProgram(progSky.p);
-    gl.uniformMatrix4fv(progSky.u.uVP, false, new Float32Array(VP));
-    gl.uniformMatrix4fv(progSky.u.uModel, false, M.ident());
-    gl.uniform3f(progSky.u.uCamPos, camEye[0], camEye[1], camEye[2]);
-    gl.uniform3f(progSky.u.uSunDir, LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2]);
-    gl.uniform3f(progSky.u.uHor, SKY_HOR[0], SKY_HOR[1], SKY_HOR[2]);
-    gl.uniform3f(progSky.u.uMid, SKY_MID[0], SKY_MID[1], SKY_MID[2]);
-    gl.uniform3f(progSky.u.uZen, SKY_ZEN[0], SKY_ZEN[1], SKY_ZEN[2]);
-    gl.depthMask(false);
-    gl.bindVertexArray(skyMesh.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, skyMesh.count);
     gl.depthMask(true);
+    gl.disable(gl.BLEND);
+
+    // sky
+    gl.useProgram(progSky.p);
+    gl.depthMask(false);
+    gl.uniformMatrix4fv(progSky.u.uVP, false, new Float32Array(VP));
+    gl.uniformMatrix4fv(progSky.u.uModel, false, new Float32Array(M.ident()));
+    gl.uniform3fv(progSky.u.uCam, cam.eye);
+    gl.uniform3fv(progSky.u.uZen, W.skyZen);
+    gl.uniform3fv(progSky.u.uMid, W.skyMid);
+    gl.uniform3fv(progSky.u.uHor, W.skyHor);
+    gl.uniform3fv(progSky.u.uClA, W.cloudA);
+    gl.uniform3fv(progSky.u.uClB, W.cloudB);
+    gl.uniform3fv(progSky.u.uSunDir, sunDirN());
+    gl.uniform3fv(progSky.u.uSunC, W.col);
+    gl.uniform1f(progSky.u.uT, simT);
+    gl.uniform1f(progSky.u.uCov, W.cloudCov);
+    drawMesh(skyMesh);
+    gl.depthMask(true);
+
+    // scene pass
+    gl.useProgram(progScene.p);
+    setSceneUniforms(progScene, M.ident());
+    sceneTexSetup(progScene, 0, TX.grass.alb, TX.soil.alb, TX.rock.alb, TX.rock.nrm);
+    drawMesh(terrMesh);
+    sceneTexSetup(progScene, 1, TX.gravel.alb, null, null, TX.gravel.nrm);
+    drawMesh(roadMesh);
+    sceneTexSetup(progScene, 1, TX.gravel.alb, null, null, TX.gravel.nrm);
+    drawMesh(slabMesh);
+    sceneTexSetup(progScene, 3, TX.strata.alb, null, null, TX.strata.nrm);
+    drawMesh(stoneMesh);
+    drawMesh(railMesh);
+    sceneTexSetup(progScene, 3, TX.strata.alb, null, null, TX.strata.nrm);
+    drawMesh(cliffMesh);
+    sceneTexSetup(progScene, 4, TX.bark.alb, null, null, TX.bark.nrm);
+    drawInst(trunkMesh, trunkInst);
+    sceneTexSetup(progScene, 2, TX.leafA.alb, null, null, null);
+    drawInst(canopyMesh, canopyCards);
+    sceneTexSetup(progScene, 4, TX.bark.alb, null, null, TX.bark.nrm);
+    drawInst(pineTrunkMesh, pineTrunkInst);
+    sceneTexSetup(progScene, 2, TX.leafP.alb, null, null, null);
+    drawInst(pineCanopyMesh, pineCanopyInst);
+    sceneTexSetup(progScene, 2, TX.fern.alb, null, null, null);
+    drawInst(fernMesh, fernInst);
+    sceneTexSetup(progScene, 2, TX.flower.alb, null, null, null);
+    drawInst(flowerMesh, flowerInst);
+    sceneTexSetup(progScene, 0, TX.grass.alb, TX.soil.alb, TX.rock.alb, TX.rock.nrm);
+    drawInst(shrubMesh, shrubInst);
+    sceneTexSetup(progScene, 3, TX.rock.alb, null, null, TX.rock.nrm);
+    drawInst(rockMesh, rockInst);
+    drawInst({ count: curbA.length / 3 }, curbInst);
+
+    // truck
+    const tk = truck.M;
+    gl.useProgram(progTruck.p);
+    const tu = progTruck.u;
+    gl.uniformMatrix4fv(tu.uVP, false, new Float32Array(VP));
+    gl.uniform3fv(tu.uCam, cam.eye);
+    gl.uniform3fv(tu.uSunDir, sunDirN());
+    gl.uniform3fv(tu.uSunC, W.col);
+    gl.uniform3fv(tu.uHemiSky, W.hemiSky);
+    gl.uniform3fv(tu.uHemiGround, W.hemiGround);
+    gl.uniform3fv(tu.uFog, W.fogCol);
+    const sp = spotSetup();
+    gl.uniform3fv(tu.uSpotPos, sp.pos);
+    gl.uniform3fv(tu.uSpotDir, sp.dir);
+    gl.uniform3fv(tu.uSpotC, sp.col);
+    gl.uniform1f(tu.uWet, W.wetness);
+    gl.uniform1i(tu.uMode, 0);
+    gl.uniformMatrix4fv(tu.uModel, false, new Float32Array(tk));
+    drawMesh(paintMesh);
+    gl.uniform1i(tu.uMode, 1);
+    drawMesh(metalMesh);
+    bindTex(0, TX.bark.alb); gl.uniform1i(tu.uTex, 0);
+    gl.uniform1i(tu.uMode, 3);
+    drawMesh(logBodyMesh);
+    const rr = roadRight(truck.s);
+    for (let i = 0; i < 10; i++) {
+      const side = i % 2 ? 1 : -1;
+      const fz = i < 6 ? 3.3 - Math.floor(i / 2) * 2.6 : -4.2 - Math.floor((i - 6) / 2) * 1.4;
+      const wm = M.mul(tk, M.mul(M.trs(side * 1.15, 0.56, fz), M.rotX(truck.wheelAng)));
+      gl.uniformMatrix4fv(tu.uModel, false, new Float32Array(wm));
+      gl.uniform1i(tu.uMode, 1);
+      drawMesh(wheelMesh);
     }
-    // terrain + road
-    if (want(0)) {
-      gl.useProgram(progScene.p);
-      drawMesh(terrMesh, M.ident(), 0);
-      drawMesh(roadMesh, M.ident(), 1);
+    gl.uniform1i(tu.uMode, 2);
+    gl.uniformMatrix4fv(tu.uModel, false, new Float32Array(tk));
+    drawMesh(hlMesh);
+    bindTex(0, TX.rings.alb); gl.uniform1i(tu.uTex, 0);
+    gl.uniform1i(tu.uMode, 4);
+    drawMesh(logCapMesh);
+
+    // water (blend, no depth write)
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.useProgram(progWater.p);
+    const wu = progWater.u;
+    gl.uniformMatrix4fv(wu.uVP, false, new Float32Array(VP));
+    gl.uniformMatrix4fv(wu.uModel, false, new Float32Array(M.ident()));
+    gl.uniform3fv(wu.uCam, cam.eye);
+    gl.uniform3fv(wu.uSunDir, sunDirN());
+    gl.uniform3fv(wu.uSunC, W.col);
+    gl.uniform3fv(wu.uSkyZen, W.skyZen);
+    gl.uniform3fv(wu.uSkyMid, W.skyMid);
+    gl.uniform3fv(wu.uSkyHor, W.skyHor);
+    gl.uniform3fv(wu.uFog, W.fogCol);
+    gl.uniform3fv(wu.uDeep, [0.07, 0.12, 0.13]);
+    gl.uniform1f(wu.uT, simT);
+    gl.uniform1f(wu.uFlow, 0.35);
+    bindTex(0, TX.waterN.nrm); gl.uniform1i(wu.uNrm, 0);
+    gl.uniform1i(wu.uMode, 0);
+    drawMesh(riverMesh);
+    gl.uniform1i(wu.uMode, 1);
+    drawMesh(fallMesh);
+
+    // rain + particles
+    gl.useProgram(progPart.p);
+    const pu = progPart.u;
+    gl.uniformMatrix4fv(pu.uVP, false, new Float32Array(VP));
+    const fwd = v3.nrm(v3.sub(cam.look, cam.eye));
+    const rightV = v3.nrm(v3.cross(fwd, [0, 1, 0]));
+    const upV = v3.nrm(v3.cross(rightV, fwd));
+    gl.uniform3fv(pu.uRight, rightV);
+    gl.uniform3fv(pu.uUp, upV);
+    gl.uniform3fv(pu.uFog, W.fogCol);
+    if (rainInst.n) {
+      gl.uniform1f(pu.uStretch, 7.0);
+      gl.bindVertexArray(rainInst.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, rainInst.count, rainInst.n);
+      gl.uniform1f(pu.uStretch, 1.0);
     }
-    // instanced flora
-    if (want(2)) {
-      drawInst(rockMesh, rockInst, M.ident(), 3);
-      drawInst(trunkMesh, trunkInst, M.ident(), 2);
-      drawInst(canopyMesh, canopyInst, M.ident(), 2);
-      drawInst(pineMesh, pineInst, M.ident(), 2);
+    for (const pool of [splashPool, mistPool, ripplePool, dustPool]) {
+      if (pool.inst.n) { bindVAOInst(pool.inst); gl.drawArraysInstanced(gl.TRIANGLES, 0, partA.length / 3, pool.inst.n); }
     }
-    // water + fall
-    if (want(7)) {
-      gl.useProgram(progWater.p);
-      setSceneUniforms(progWater, M.ident());
-      if (progWater.u.uSkyC) gl.uniform3f(progWater.u.uSkyC, SKY_HOR[0], SKY_HOR[1], SKY_HOR[2]);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-      gl.bindVertexArray(rivMesh.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, rivMesh.count);
-      gl.useProgram(progFall.p);
-      setSceneUniforms(progFall, M.ident());
-      gl.bindVertexArray(fallMesh.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, fallMesh.count);
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
-    }
-    // truck + wheels + headlights
-    if (want(4)) {
-      gl.useProgram(progScene.p);
-      setSceneUniforms(progScene, tk.M);
-      gl.uniform1i(progScene.u.uMode, 4);
-      gl.uniform1f(progScene.u.uSpotI, 1.0);
-      gl.uniform3f(progScene.u.uSpotPos, spotPos[0], spotPos[1], spotPos[2]);
-      gl.uniform3f(progScene.u.uSpotDir, tk.F[0], 0, tk.F[2]);
-      gl.bindVertexArray(truckMesh.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, truckMesh.count);
-      for (const w of WHEELS) {
-        const wm = M.mul(tk.M, M.mul(M.trs(w[0], w[1], w[2]), M.rotX(wheelAng)));
-        setSceneUniforms(progScene, wm);
-        gl.bindVertexArray(wheelMesh.vao);
-        gl.drawArrays(gl.TRIANGLES, 0, wheelMesh.count);
-      }
-      gl.uniform1i(progScene.u.uMode, 5);
-      setSceneUniforms(progScene, tk.M);
-      gl.uniform1i(progScene.u.uMode, 5);
-      gl.bindVertexArray(hlMesh.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, hlMesh.count);
-    }
-    // dust
-    if (want(6)) {
-      gl.useProgram(progPart.p);
-      gl.uniformMatrix4fv(progPart.u.uVP, false, new Float32Array(VP));
-      gl.uniform3f(progPart.u.uCamRight, view[0], view[4], view[8]);
-      gl.uniform3f(progPart.u.uCamUp, view[1], view[5], view[9]);
-      gl.uniform1f(progPart.u.uTime, simT);
-      gl.uniform3f(progPart.u.uDustA, 0.44, 0.34, 0.24);
-      gl.uniform3f(progPart.u.uDustB, 0.33, 0.28, 0.22);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-      gl.bindVertexArray(partInst.vao);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, partMesh.count, PMAX);
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
-    }
-    // post: bright -> blurH -> blurV -> composite
-    gl.disable(gl.DEPTH_TEST);
-    const hw = Math.max(2, W >> 1), hh = Math.max(2, H >> 1);
-    gl.useProgram(progBright.p);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFboA);
-    gl.viewport(0, 0, hw, hh);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, fboTex);
-    gl.uniform1i(progBright.u.uTex, 0);
-    gl.uniform1f(progBright.u.uThresh, 0.82);
-    gl.bindVertexArray(null);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.useProgram(progBlur.p);
-    gl.uniform1i(progBlur.u.uTex, 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFboB);
-    gl.viewport(0, 0, hw, hh);
-    gl.bindTexture(gl.TEXTURE_2D, bloomATex);
-    gl.uniform2f(progBlur.u.uDir, 1 / hw, 0);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bloomFboA);
-    gl.bindTexture(gl.TEXTURE_2D, bloomBTex);
-    gl.uniform2f(progBlur.u.uDir, 0, 1 / hh);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.useProgram(progComp.p);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, W, H);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, fboTex);
-    gl.uniform1i(progComp.u.uScene, 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, bloomATex);
-    gl.uniform1i(progComp.u.uBloom, 1);
-    gl.uniform1f(progComp.u.uBloomI, 0.85);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // water mask
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboMask.fb);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(progMask.p);
+    gl.uniformMatrix4fv(progMask.u.uVP, false, new Float32Array(VP));
+    gl.uniformMatrix4fv(progMask.u.uModel, false, new Float32Array(M.ident()));
+    gl.disable(gl.DEPTH_TEST);
+    drawMesh(riverMesh);
+    drawMesh(fallMesh);
     gl.enable(gl.DEPTH_TEST);
-    return alive;
+
+    // bloom chain
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboA.fb);
+    gl.viewport(0, 0, fboA.w, fboA.h);
+    gl.useProgram(progBright.p);
+    bindTex(0, fboScene.tex); gl.uniform1i(progBright.u.uTex, 0);
+    gl.uniform1f(progBright.u.uThresh, 0.82);
+    gl.bindVertexArray(fsMesh.vao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.useProgram(progBlur.p);
+    bindTex(0, fboA.tex); gl.uniform1i(progBlur.u.uTex, 0);
+    gl.uniform2f(progBlur.u.uDir, 1 / fboA.w, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboB.fb);
+    gl.bindVertexArray(fsMesh.vao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    bindTex(0, fboB.tex); gl.uniform1i(progBlur.u.uTex, 0);
+    gl.uniform2f(progBlur.u.uDir, 0, 1 / fboB.h);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboA.fb);
+    gl.bindVertexArray(fsMesh.vao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // kuwahara (med+)
+    let sceneTex = fboScene.tex;
+    if (TIERS[TIER_ORDER[tier]].kuh) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fboKuw.fb);
+      gl.viewport(0, 0, rw, rh);
+      gl.useProgram(progKuw.p);
+      bindTex(0, fboScene.tex); gl.uniform1i(progKuw.u.uTex, 0);
+      gl.uniform2f(progKuw.u.uPx, 1 / rw, 1 / rh);
+      gl.bindVertexArray(fsMesh.vao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      sceneTex = fboKuw.tex;
+    }
+
+    // composite to screen
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, rw, rh);
+    gl.useProgram(progComp.p);
+    const cu = progComp.u;
+    bindTex(0, sceneTex); gl.uniform1i(cu.uScene, 0);
+    bindTex(1, fboA.tex); gl.uniform1i(cu.uBloom, 1);
+    bindTex(2, fboScene.depth); gl.uniform1i(cu.uDepth, 2);
+    bindTex(3, fboMask.tex); gl.uniform1i(cu.uMask, 3);
+    gl.uniformMatrix4fv(cu.uInvVP, false, new Float32Array(invertVP(VP)));
+    gl.uniformMatrix4fv(cu.uVP, false, new Float32Array(VP));
+    gl.uniform3fv(cu.uCam, cam.eye);
+    gl.uniform3fv(cu.uFog, W.fogCol);
+    gl.uniform3fv(cu.uSunC, W.col);
+    // sun screen position (guard w<=0: sun behind camera -> park off-screen)
+    const sunPt = v3.add(cam.eye, v3.scl(sunDirN(), 400));
+    const cw = VP[3] * sunPt[0] + VP[7] * sunPt[1] + VP[11] * sunPt[2] + VP[15];
+    const cp = cw > 0.001 ? mulVPPoint(VP, sunPt) : [0, 4, 0];
+    gl.uniform2f(cu.uSunScreen, cp[0] * 0.5 + 0.5, cp[1] * 0.5 + 0.5);
+    gl.uniform2f(cu.uRes, rw, rh);
+    gl.uniform1f(cu.uExp, W.exposure);
+    gl.uniform1f(cu.uBloomI, 0.85);
+    gl.uniform1f(cu.uTyndall, W.tyndall);
+    gl.uniform1f(cu.uTime, simT);
+    gl.uniform1f(cu.uRainOp, W.rainOpacity);
+    gl.uniform1f(cu.uFocus, v3.len(v3.sub(cam.eye, truck.pos)));
+    gl.uniform1f(cu.uCocMax, TIERS[TIER_ORDER[tier]].coc);
+    gl.uniform1f(cu.uPaused, paused ? 1 : 0);
+    gl.uniform1i(cu.uGrade, grade);
+    gl.uniform1i(cu.uSSR, TIERS[TIER_ORDER[tier]].ssr);
+    gl.uniform1i(cu.uKuh, TIERS[TIER_ORDER[tier]].kuh);
+    gl.bindVertexArray(fsMesh.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  function bindVAOInst(inst) { gl.bindVertexArray(inst.vao); }
+  function invertVP(V) { return invert4(V); }
+  function invert4(m) {
+    // input column-major; convert to row-major, Gauss-Jordan, convert back
+    const a = new Array(16), inv = new Array(16);
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        a[r * 4 + c] = m[c * 4 + r];
+        inv[r * 4 + c] = (r === c) ? 1 : 0;
+      }
+    }
+    for (let c = 0; c < 4; c++) {
+      let p = c;
+      for (let r = c + 1; r < 4; r++) if (Math.abs(a[r * 4 + c]) > Math.abs(a[p * 4 + c])) p = r;
+      if (Math.abs(a[p * 4 + c]) < 1e-9) return M.ident();
+      if (p !== c) {
+        for (let k = 0; k < 4; k++) {
+          let t = a[c * 4 + k]; a[c * 4 + k] = a[p * 4 + k]; a[p * 4 + k] = t;
+          t = inv[c * 4 + k]; inv[c * 4 + k] = inv[p * 4 + k]; inv[p * 4 + k] = t;
+        }
+      }
+      const pv = a[c * 4 + c];
+      for (let k = 0; k < 4; k++) { a[c * 4 + k] /= pv; inv[c * 4 + k] /= pv; }
+      for (let r = 0; r < 4; r++) {
+        if (r === c) continue;
+        const f2 = a[r * 4 + c];
+        if (f2 === 0) continue;
+        for (let k = 0; k < 4; k++) { a[r * 4 + k] -= f2 * a[c * 4 + k]; inv[r * 4 + k] -= f2 * inv[c * 4 + k]; }
+      }
+    }
+    const out = new Array(16);
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) out[c * 4 + r] = inv[r * 4 + c];
+    return out;
+  }
+  function mulVPPoint(V, p) {
+    const x = V[0]*p[0] + V[4]*p[1] + V[8]*p[2] + V[12];
+    const y = V[1]*p[0] + V[5]*p[1] + V[9]*p[2] + V[13];
+    const z = V[2]*p[0] + V[6]*p[1] + V[10]*p[2] + V[14];
+    const w = V[3]*p[0] + V[7]*p[1] + V[11]*p[2] + V[15];
+    return [x / w, y / w, z / w];
   }
 
-  // ---------- main loop ----------
-  let lastT = 0;
-  let paused = false;
+  // ---------------- particle pool physics + instance write ----------------
+  function updatePools(dt) {
+    // splash droplets: gravity
+    let n = 0;
+    for (const p of splashPool.p) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) continue;
+      p.vy -= 9.8 * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      const i = n++;
+      splashPool.inst.A[i*3] = p.x; splashPool.inst.A[i*3+1] = p.y; splashPool.inst.A[i*3+2] = p.z;
+      splashPool.inst.B[i*4] = p.sz; splashPool.inst.B[i*4+1] = 0; splashPool.inst.B[i*4+2] = p.life / p.tl; splashPool.inst.B[i*4+3] = 1;
+    }
+    splashPool.inst.upload(n);
+    // mist: rise + grow
+    n = 0;
+    for (const p of mistPool.p) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) continue;
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      const i = n++;
+      mistPool.inst.A[i*3] = p.x; mistPool.inst.A[i*3+1] = p.y; mistPool.inst.A[i*3+2] = p.z;
+      mistPool.inst.B[i*4] = p.sz * (1 + (1 - p.life / p.tl) * 1.1);
+      mistPool.inst.B[i*4+1] = p.ph; mistPool.inst.B[i*4+2] = Math.min(1, p.life / p.tl * 1.4); mistPool.inst.B[i*4+3] = 2;
+    }
+    mistPool.inst.upload(n);
+    // ripple + mud rings: expand, fade
+    n = 0;
+    for (const p of ripplePool.p) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) continue;
+      const i = n++;
+      ripplePool.inst.A[i*3] = p.x; ripplePool.inst.A[i*3+1] = p.y; ripplePool.inst.A[i*3+2] = p.z;
+      ripplePool.inst.B[i*4] = p.sz * (1 + (1 - p.life / p.tl) * 2.2);
+      ripplePool.inst.B[i*4+1] = 0; ripplePool.inst.B[i*4+2] = p.life / p.tl; ripplePool.inst.B[i*4+3] = p.kind === 4 ? 4 : 3;
+    }
+    ripplePool.inst.upload(n);
+    // mud splats spawned on wet contacts
+    if (W.wetness > 0.5 && Math.random() < W.wetness * 0.8) {
+      const r = roadRight(truck.s);
+      const wp = v3.add(truck.pos, v3.scl(r, (Math.random() < 0.5 ? -1 : 1) * 1.15));
+      wp[2] -= 4.6 * truck.F[2]; wp[0] -= 4.6 * truck.F[0];
+      spawn(ripplePool, wp[0], wp[1] + 0.04, wp[2], 0, 0, 0, 0.9, 0.4 + Math.random() * 0.4, 4);
+    }
+  }
+
+  // ---------------- world tick + main loop ----------------
+  function tick(dt) {
+    updateTruck(dt);
+    updateDust(dt, cam.eye);
+    updateRain(cam.eye, simT, dt);
+    updatePools(dt);
+    if (weatherAuto) {
+      weatherAutoT += dt;
+      if (weatherAutoT > 6) { weatherAutoT = 0; cycleWeather(1); }
+    }
+  }
+  function stepWorld(dt) {
+    simT += dt;
+    tick(dt);
+    if (!camFrozen) updateCamera(dt);
+  }
+  let lastFrame = 0, hudT = 0, fps = 0;
   function frame(t) {
-    const dt = lastT ? Math.min((t - lastT) / 1000, 0.05) : 0.016;
-    lastT = t;
-    if (!paused) render(dt);
+    const ms = lastFrame ? t - lastFrame : 16;
+    lastFrame = t;
+    const dt = Math.min(ms / 1000, 0.05);
+    autoLadder(ms);
+    if (!paused) { simT += dt; tick(dt); }
+    render(paused ? 0 : dt);
+    fps = fps * 0.9 + (1000 / Math.max(ms, 1)) * 0.1;
+    hudT += dt;
+    if (hudT > 0.25) {
+      hudT = 0;
+      hud.innerHTML =
+        '<b>autumn valley</b> 鈥?logging semi\n' +
+        'weather ' + weatherKey + (weatherAuto ? ' (auto)' : '') + '  [1-9] set, [V] auto\n' +
+        'cam ' + cam.mode + '  [C] cycle, [F] free, drag orbit, wheel zoom\n' +
+        'quality ' + TIER_ORDER[tier] + ' 脳' + scaleStep.toFixed(2) + '  [Q] cycle\n' +
+        'grade ' + ['CINEMA','VERDANT','GOLDEN','CYBER','FILM','NOIR'][grade] + '  [G] cycle   [P] pause\n' +
+        'fps ' + fps.toFixed(0) + '  wet ' + W.wetness.toFixed(2) + '  rain ' + W.rainDensity.toFixed(2);
+    }
     requestAnimationFrame(frame);
   }
-  resize();
-  requestAnimationFrame(frame);
+  window.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() === 'g') { grade = (grade + 1) % 6; saveQ(); }
+  });
 
-  // ---------- QA hooks ----------
+  // ---------------- QA hooks ----------------
   window.__VALLEY = {
-    gl, // QA: raw context handle for probes
+    gl,
     state: () => ({
-      truckS, roadLen: ROAD_LEN, simT, phase: camPhase(simT),
-      cam: camEye.slice(), alive: parts.filter((p) => p.life > 0).length,
-      trees: trunkInst.n + pineInst.n, rocks: rockInst.n,
+      simT, truckS: truck.s, wheelAng: truck.wheelAng, dist: truck.dist, roadLen: ROAD_LEN,
+      phase: camCyclePhase(cam.t), cam: cam.eye.slice(), mode: cam.mode,
+      alive: splashPool.inst.n + mistPool.inst.n + ripplePool.inst.n + dustPool.inst.n,
+      rain: rainInst.n, trees: trunkInst.n + pineTrunkInst.n, rocks: rockInst.n,
+      weather: weatherKey, wetness: W.wetness, rainDensity: W.rainDensity,
+      tier: TIER_ORDER[tier], scaleStep, grade, fps,
     }),
+    step: (n) => { for (let i = 0; i < (n || 1); i++) stepWorld(1 / 60); return true; },
     shot: (name) => {
-      render(0); // same-task draw: preserveDrawingBuffer is false, capture outside a frame = blank
-      const data = canvas.toDataURL('image/png'); // sync readback, same task as the draw
-      return fetch('http://127.0.0.1:9226/?name=' + name, { method: 'POST', body: data })
-        .then(() => true).catch(() => false);
+      render(0);
+      const data = cv.toDataURL('image/png');
+      return fetch('http://127.0.0.1:9226/?name=' + name, { method: 'POST', body: data }).then(() => true).catch(() => false);
     },
-    step: (n) => { for (let i = 0; i < (n || 1); i++) render(1 / 60); return true; },
-    // QA debug hooks
-    freeCam: (eye, look) => { camEye[0] = eye[0]; camEye[1] = eye[1]; camEye[2] = eye[2]; camLook[0] = look[0]; camLook[1] = look[1]; camLook[2] = look[2]; return true; },
-    noCamUpdate: (v) => { camFrozen = !!v; return camFrozen; },
     pause: (v) => { paused = !!v; return paused; },
-    dbg: (o) => { if ('noDepth' in o) dbgNoDepth = o.noDepth; if ('only' in o) dbgOnly = o.only; return [dbgNoDepth, dbgOnly]; },
-    readPx: (x, y) => { const px = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return Array.from(px); },
-    truckDbg: () => { const tk = truckMatrix(); return { pos: tk.pos, F: tk.F, yaw: tk.yaw, s: truckS, M: tk.M }; },
-    progs: [progScene, progSceneI, progSky, progWater, progFall, progPart],
-    project: (w) => {
-      const m = VP;
-      const x = m[0] * w[0] + m[4] * w[1] + m[8] * w[2] + m[12];
-      const y = m[1] * w[0] + m[5] * w[1] + m[9] * w[2] + m[13];
-      const z = m[2] * w[0] + m[6] * w[1] + m[10] * w[2] + m[14];
-      const ww = m[3] * w[0] + m[7] * w[1] + m[11] * w[2] + m[15];
-      return [((x / ww) * 0.5 + 0.5) * W, ((y / ww) * 0.5 + 0.5) * H, z / ww];
+    noCamUpdate: (v) => { camFrozen = !!v; return camFrozen; },
+    freeCam: (eye, look) => { camFrozen = true; cam.eye = eye.slice(); cam.look = look.slice(); },
+    setWeatherKey: (k) => setWeather(k),
+    cycleWeatherKey: (d) => cycleWeather(d),
+    cycleQualityKey: (d) => cycleQuality(d),
+    cycleGradeKey: (d) => { grade = (grade + (d || 1) + 6) % 6; saveQ(); return grade; },
+    truckDbg: () => ({ pos: truck.pos.slice(), F: truck.F.slice(), yaw: truck.yaw, s: truck.s, wheelAng: truck.wheelAng, dist: truck.dist }),
+    readPx: (x, y) => {
+      render(0);
+      const px = new Uint8Array(4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return [px[0], px[1], px[2], px[3]];
     },
-    treesDbg: () => ({ trunk: Array.from(trunkInst.A.subarray(0, 6)), cpos: Array.from(canopyInst.A.subarray(0, 3)), pine: Array.from(pineInst.A.subarray(0, 3)), cn: canopyInst.n, tn: trunkInst.n, pn: pineInst.n }),
-    dataDbg: () => {
-      const nan = (arr) => { let c = 0; for (let i = 0; i < arr.length; i++) if (!Number.isFinite(arr[i])) c++; return c; };
-      return {
-        truckPos: { n: TR.pos.length, nan: nan(TR.pos), sample: Array.from(TR.pos.slice(0, 9)) },
-        truckNor: { nan: nan(TR.nor) },
-        trunkPos: { n: trunkA.pos.length, nan: nan(trunkA.pos), sample: Array.from(trunkA.pos.slice(0, 9)) },
-        pq: { n: PQ.pos.length, nan: nan(PQ.pos) },
-        pine: { n: pineA.pos.length, nan: pineA.pos.filter((v) => !Number.isFinite(v)).length, coneSample: Array.from(pineA.pos.slice(216, 231)),
-          firstNan: (() => { const i = pineA.pos.findIndex((v) => !Number.isFinite(v)); return { i, ctx: Array.from(pineA.pos.slice(Math.max(0, i - 6), i + 6)) }; })() },
-        terrSample: Array.from(TERR.pos.slice(0, 9)),
-      };
-    },
-    vaoDbg: () => {
-      const rep = (name, vao) => {
-        gl.bindVertexArray(vao);
-        const e = [];
-        for (let l = 0; l < 7; l++) {
-          const en = gl.getVertexAttrib(l, gl.VERTEX_ATTRIB_ARRAY_ENABLED);
-          const sz = gl.getVertexAttrib(l, gl.VERTEX_ATTRIB_ARRAY_SIZE);
-          e.push(l + ':' + (en ? 1 : 0) + '/' + sz);
-        }
-        return name + ' ' + e.join(' ');
-      };
-      const r = [rep('terr', terrMesh.vao), rep('road', roadMesh.vao), rep('truck', truckMesh.vao), rep('trunk', trunkMesh.vao), rep('part', partMesh.vao), rep('sky', skyMesh.vao)];
-      gl.bindVertexArray(null);
-      return r;
-    },
-    truckTest: (o) => {
-      o = o || {};
-      const tk = truckMatrix();
-      gl.useProgram(progScene.p);
-      setSceneUniforms(progScene, o.tk ? tk.M : M.ident());
-      gl.uniform1i(progScene.u.uMode, 4);
-      gl.uniform1f(progScene.u.uSpotI, o.spot ? 1.0 : 0.0);
-      if (o.spot) {
-        gl.uniform3f(progScene.u.uSpotPos, tk.pos[0] + tk.F[0] * 4.9, 1.15, tk.pos[2] + tk.F[2] * 4.9);
-        gl.uniform3f(progScene.u.uSpotDir, tk.F[0], 0, tk.F[2]);
-      }
-      gl.bindVertexArray(truckMesh.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, truckMesh.count);
+    reset: () => {
+      simT = 0; truck.s = 10; truck.dist = 0; truck.wheelAng = 0; cam.t = 0;
+      for (const pool of [splashPool, mistPool, ripplePool, dustPool]) for (const p of pool.p) p.life = 0;
+      paused = true;
+      updateTruck(0); updateCamera(0);
       return true;
     },
+    project: (w) => {
+      const c = mulVPPoint(VP, w);
+      return [(c[0] * 0.5 + 0.5) * cv.clientWidth, (0.5 - c[1] * 0.5) * cv.clientHeight];
+    },
+    fingerprint: () => [
+      truck.s.toFixed(4), truck.wheelAng.toFixed(4), simT.toFixed(4), weatherKey,
+      TIER_ORDER[tier], scaleStep.toFixed(2), grade, cam.eye.map((v) => v.toFixed(2)).join(','),
+    ].join('|'),
+    fingerprintCore: () => [
+      truck.s.toFixed(6), truck.wheelAng.toFixed(6), simT.toFixed(6), weatherKey,
+      cam.eye.map((v) => v.toFixed(4)).join(','), cam.look.map((v) => v.toFixed(4)).join(','),
+    ].join('|'),
+    waterDbg: () => ({ flow: 0.35, t: simT }),
+    th: (x, z) => terrainH(x, z),
+    rainDbg: () => ({ n: rainInst.n, density: W.rainDensity, opacity: W.rainOpacity }),
   };
+
+  // ---------------- boot ----------------
+  setWeather('goldmist');
+  resize();
+  updateTruck(0);
+  updateCamera(0);
+  requestAnimationFrame(frame);
 })();
 </script>
 </body>

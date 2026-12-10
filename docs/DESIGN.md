@@ -320,6 +320,10 @@
   + 伐木半挂（原木堆/轮转/车头灯 bloom）+ 轮胎尘土粒子系统 + 贴崖瀑布/河流 +
   金色时段光 rig + ACES/bloom/vignette 后处理；26s 双机位平滑循环；qa/valley_qa.js
   15 断言全绿（0 GL 错误）；与游戏构建隔离（PORTING.md U56 + 坑 26-30 登记）
+- **valley v2（同文件迭代）**：九档天气表（setWeatherKey，未知回落 overcast）+
+  瀑幕 UV 滚动/河槽菲涅尔强化 + QA 钩子 reset/readPx/fingerprintCore；门扩到
+  17 断言全绿（含跨重载确定性、轮无滑移精确、雨密度梯度）；交付截图
+  v_iso/v_front/v_water/v_weather（PORTING.md U57 + 坑 31-36 登记）
 - 移植方法论与全部单元 recipe 见 `docs/PORTING.md`（可 skill 化）
 - gate 全绿（5+9+11+8+9+7+47 + perf 1.00ms）；构建 262.1 KB 确定性 PASS
 

@@ -499,6 +499,26 @@ pvz3d 与 HPT 同构的工程纪律（抄自 HPT AGENTS.md 契约）：
 - gate：`node qa/valley_qa.js`（需 CDP 9224 + cap_server 9226）15 断言全绿、
   60 帧 0 GL 错误、0.35ms/帧（headless SwiftShader）。
 
+### U57 秋季山谷 v2：九档天气表 + 水体强化 + QA 门扩到 17 断言
+- 天气表：drizzle/overcast/storm_break/downpour/dusk/dawn/goldmist/clear/mist 九档，
+  `__VALLEY.setWeatherKey` 驱动（未知键回落 overcast）；预设统一改雾色/雾密度/
+  天空/湿度/雨密度/光色，湿度进地面与岩面湿斑。
+- 水体：瀑幕共享条带沿崖面二分贴地 + UV 滚动（uT*(1.6+0.35)）+ 底泡沫；河槽
+  ribbon 流动/噪声/菲涅尔；QA 用 readPx 采瀑幕像素网格断言滚动可见（max 差>2）。
+- 门扩 `qa/valley_qa.js` 17 断言：boot 零异常 / 状态存活 / 默认 goldmist /
+  轮无滑移精确（wheelAng==dist/r，误差<1e-6）/ 跨重载确定性（reset+step240 后
+  fingerprintCore 一致）/ 水 UV 滚动 / 九天气 sky+fog+wet 三件套互异 / 未知天气回落 /
+  雨密度梯度（dry=0、downpour=480）/ pause 冻结 / 画质循环 / 0 GL 错误 / fps≥30 /
+  四张交付截图（v_iso/v_front/v_water/v_weather）。
+- 新 QA 钩子：`reset()`（清零 simT/cam.t/s/dist + pause，供确定性对比）、`readPx`
+  （同任务 render(0) 后 readPixels）、`fingerprintCore`、`rainDbg`、`waterDbg`、`th`。
+- 修 bug：invert4 增广行宽越界（k<8 写穿 16 长数组 → 长度 20 全 NaN 矩阵 → 每帧
+  1281，坑 #31）；太阳投影 w≤0 送 Inf 进 uniform2f（cw>0.001 保护，坑 #32）；
+  stepWorld 改 tick 先于相机更新消一帧滞后（坑 #35）。
+- 观感调参：雾密度 0.0038→0.0030、冠幅 blob 34→22 更疏、原木端面环色降黄、
+  砾石 fbm 24→14 减条纹；交付机位 v_front 沿 -F*12、v_weather 侧向 R*11、
+  v_water (48,·,22)→(24,5,58)。
+
 ### U15 QA 取图链路（本项目自建，非 HPT 单元）
 - 页内 `__PVZ3D.pushShot(name)`：canvas.toDataURL → fetch POST → `qa/cap_server.js`(9226) 落盘。
 - gate bat 开头自起服务器；gate 脚本取图行已替换为 pushShot 三元式。
@@ -582,6 +602,19 @@ pvz3d 与 HPT 同构的工程纪律（抄自 HPT AGENTS.md 契约）：
 30. **preserveDrawingBuffer:false 下帧外抓图抓空**：rAF 在两个任务间交换并清空
     drawing buffer；toBlob 异步回调必抓空（表现为全尺寸同字节数的纯色 PNG）。
     截图须同任务 render(0)+toDataURL（与 pushShot 同源）。
+31. **增广矩阵行宽越界静默加长数组**：Gauss-Jordan 行操作按 k<8（8 宽增广行）写
+    长度 16 的数组 → 索引 16..19 被写入、数组加长到 20 且全 NaN → uniformMatrix4fv
+    每帧 1281。定位链：包装 gl 调用 + getError 记名字/参数长度/stack。
+32. **透视除 w≤0 把 Inf 送进 uniform**：太阳点投影 clip.w≤0（太阳在相机后）→
+    Inf/NaN 进 uniform2f = 1281。投影前判 cw>0.001，否则停屏幕外。
+33. **readPixels 必须同任务内先渲染**：preserveDrawingBuffer:false 下合成后默认 fb
+    被清空，跨任务读恒全 0；readPx 先 render(0) 再 readPixels（y 原点在下）。
+34. **确定性对比要 reset 钩子**：boot 与探针之间 rAF 持续漂移 simT/cam.t，指纹对比
+    必不等；提供 reset()（清零 simT/cam.t/s/dist + pause），门内仅用 step() 驱动比较。
+35. **相机更新须在 tick 之后**：stepWorld 先 updateCamera 后 tick 会让相机滞后一帧
+    车体状态，跨页指纹对历史敏感；改 tick→updateCamera 后跨页一致。
+36. **pwsh 5.1 Get-Content 默认 ANSI**：抽 UTF-8 html/脚本做 node --check 必乱码
+    误报语法错；一律 [System.IO.File]::ReadAllText / WriteAllText(UTF8 无 BOM)。
 
 ## 5. 验证与 QA 基建
 
