@@ -67,3 +67,9 @@ scripts\run-gates.bat   # ä¸€é”®ï¼šbuild --check + slice2 + slice5 + slice6 + sl
 
 ç©æ³•è‡´æ•¬æ¤ç‰©å¤§æˆ˜åƒµå°¸ï¼Œä½†åç§°ã€é€ å‹ã€éŸ³æ•ˆå…¨éƒ¨åŸåˆ›ç¨‹åºç”Ÿæˆï¼Œ
 ä¸ä½¿ç”¨åŸä½œä»»ä½•åç§°/ç¾æœ¯/éŸ³ä¹èµ„æºã€‚
+## License
+
+AGPL-3.0-or-later£¨¼û LICENSE£©¡£±¾²Ö¿â skills/pack ÄÚÁªÁË
+[MatikaneMeika/Hillpasstrail](https://github.com/MatikaneMeika/Hillpasstrail)
+£¨AGPL-3.0£©µÄÖğ×ÖÔ´ÂëÕªÂ¼£¬ÕûÌå°´ÑÜÉú×÷Æ·Í¬Ğí¿É¹«¿ª£»ĞĞºÅÖ¸ÕëÓëĞ£Ñé¼ÇÂ¼
+¼û skills/pack/README.md Óë skills/hpt-content-catalog.md¡£
