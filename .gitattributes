@@ -1,0 +1,4 @@
+# 全仓锁 LF：build.py 产物与 skill 文档跨机器确定性（HPT 契约精神）
+* text=auto eol=lf
+*.png binary
+*.bat text eol=crlf

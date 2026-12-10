@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Forest Lawn PvZ3D</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0e12; font-family: system-ui, sans-serif; }
+  #gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #hud { position: fixed; left: 12px; top: 10px; color: #eaf4e2; background: rgba(10, 14, 10, 0.55); padding: 6px 10px; border-radius: 8px; font-size: 13px; pointer-events: none; }
+  #overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(6, 10, 6, 0.72); color: #f2fbe8; font-size: 34px; text-align: center; cursor: pointer; }
+  #overlay small { display: block; font-size: 15px; margin-top: 10px; color: #bcd8a8; }
+  #menu { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: rgba(6, 10, 6, 0.82); color: #f2fbe8; }
+  #menu h1 { font-size: 40px; margin: 0; }
+  #menu .sub { font-size: 14px; color: #bcd8a8; }
+  #menu button { font-size: 18px; padding: 10px 26px; border-radius: 10px; border: 2px solid #7ba85f; background: #24391c; color: #eaf4e2; cursor: pointer; }
+  #menu button:hover { background: #35542a; }
+  #seedbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 10px; display: flex; gap: 6px; }
+  .card { position: relative; width: 64px; height: 78px; border-radius: 8px; border: 2px solid #557a44; background: #1d2a17; color: #dcefd0; font-size: 12px; cursor: pointer; overflow: hidden; padding: 0; }
+  .card .nm { display: block; margin-top: 8px; }
+  .card .cost { display: block; margin-top: 6px; color: #ffd75e; }
+  .card .fill { position: absolute; left: 0; bottom: 0; width: 100%; height: 0%; background: rgba(0, 0, 0, 0.55); pointer-events: none; }
+  .card.sel { border-color: #ffd75e; box-shadow: 0 0 8px rgba(255, 215, 94, 0.55); }
+  .card.off { opacity: 0.45; }
+  #shovelBtn.sel { border-color: #e06060; box-shadow: 0 0 8px rgba(224, 96, 96, 0.55); }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud">booting…</div>
+<div id="overlay"><div id="overlayText"></div><small>点击或按 R 重开</small></div>
+<div id="menu">
+  <h1>Forest Lawn PvZ3D</h1>
+  <div class="sub">森林草坪 · 选难度开局</div>
+  <button data-lv="easy">简单 · 3 波</button>
+  <button data-lv="normal">普通 · 5 波</button>
+  <button data-lv="hard">困难 · 7 波</button>
+</div>
+<div id="seedbar">
+  <button class="card" id="card0"><span class="nm">豌豆</span><span class="cost">100</span><span class="fill" id="fill0"></span></button>
+  <button class="card" id="card1"><span class="nm">向日</span><span class="cost">50</span><span class="fill" id="fill1"></span></button>
+  <button class="card" id="card2"><span class="nm">坚果</span><span class="cost">50</span><span class="fill" id="fill2"></span></button>
+  <button class="card" id="card3"><span class="nm">寒冰</span><span class="cost">175</span><span class="fill" id="fill3"></span></button>
+  <button class="card" id="card4"><span class="nm">樱桃</span><span class="cost">150</span><span class="fill" id="fill4"></span></button>
+  <button class="card" id="shovelBtn"><span class="nm">铲子</span><span class="cost">X</span></button>
+</div>

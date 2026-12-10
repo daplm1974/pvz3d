@@ -1,0 +1,3 @@
+@echo off
+rem Launch Forest Lawn PvZ3D in a standalone Edge window with CDP debug port 9224.
+start "" "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --remote-debugging-port=9224 --user-data-dir=D:\xx\edge-pvz3d-profile --no-first-run --no-default-browser-check --window-size=1280,800 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --app=file:///D:/xx/pvz3d/index.html
